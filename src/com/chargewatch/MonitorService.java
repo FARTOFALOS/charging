@@ -9,14 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
-import android.media.RingtoneManager;
-import android.net.Uri;
 import android.os.Build;
-import android.media.MediaPlayer;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
@@ -31,10 +25,10 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Foreground service: keeps a direct LAN connection to the Tuya charger,
- * polls status every few seconds and raises a loud notification when
- * the charging current drops, the charger reports an error, or the charger
- * stops answering (power cut / Wi-Fi lost).
+ * Foreground service: keeps a direct LAN connection to the Tuya charger and polls its status.
+ * It reports what happened either by voice (once) or by a looping melody, depending on the
+ * mode chosen on the screen: charge started, charge complete, charging stopped (current lost),
+ * charger error / fault, connection lost and restored.
  */
 public class MonitorService extends Service implements Runnable {
     public static final String ACTION_STOP = "com.chargewatch.STOP";
@@ -43,57 +37,17 @@ public class MonitorService extends Service implements Runnable {
     static final String TAG = "ChargeWatch";
     static final String CH_STATUS = "status";
     static final String CH_ALERT = "alert_v4";
-    static final long ALARM_MAX_MS = 120000;
-    static final long SCAN_EVERY_MS = 30000;
-
-    // ------------------------------------------------------------------ alarm sound (loops until silenced, max 2 min)
-
-    public static volatile boolean alarmPlaying = false;
-    private static MediaPlayer player;
-    private static final Handler main = new Handler(Looper.getMainLooper());
-    private static final Runnable autoStop = new Runnable() {
-        @Override public void run() { stopAlarm(); }
-    };
-
-    static void startAlarm(final Context ctx) {
-        main.post(new Runnable() {
-            @Override public void run() {
-                stopAlarm();
-                try {
-                    Uri u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-                    if (u == null) u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-                    MediaPlayer mp = new MediaPlayer();
-                    mp.setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-                    mp.setDataSource(ctx.getApplicationContext(), u);
-                    mp.setLooping(true);
-                    mp.prepare();
-                    mp.start();
-                    player = mp;
-                    alarmPlaying = true;
-                    main.postDelayed(autoStop, ALARM_MAX_MS);
-                } catch (Exception ignored) {
-                    alarmPlaying = false;
-                }
-            }
-        });
-    }
-
-    public static void stopAlarm() {
-        main.removeCallbacks(autoStop);
-        MediaPlayer mp = player;
-        player = null;
-        alarmPlaying = false;
-        if (mp != null) {
-            try { mp.stop(); } catch (Exception ignored) { }
-            mp.release();
-        }
-    }
     static final int ID_STATUS = 1;
 
     static final long POLL_MS = 5000;
     static final long OFFLINE_MS = 20000;
+    static final long SCAN_EVERY_MS = 30000;
+    /** After the current vanishes, wait this long for the charger to report "finished" before calling it a failure. */
+    static final long DROP_CONFIRM_MS = 6000;
+    /** DeviceState value meaning the car is full / the session ended normally (DP 101 of the feyree charger). */
+    static final String STATE_FINISH = "finish";
+    /** Data points that change all the time (voltage, current, power, temperature, energy, session clock): not logged as changes. */
+    static final String VOLATILE = ",102,105,109,110,112,120,";
 
     public static volatile boolean running;
     public static volatile String lastStatus = "Остановлен";
@@ -109,6 +63,7 @@ public class MonitorService extends Service implements Runnable {
     private boolean haveCurrent = false;
     private boolean errorActive = false;
     private int faultBits = 0;
+    private long dropAt = 0;
 
     // Bit labels of the charger's "fault" DP (from the device model).
     static final String[] FAULT_LABELS = {
@@ -134,15 +89,16 @@ public class MonitorService extends Service implements Runnable {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            stopAlarm();
+            Sound.stop();
             stopSelf();
             return START_NOT_STICKY;
         }
         if (intent != null && ACTION_SILENCE.equals(intent.getAction())) {
-            stopAlarm();
+            Sound.stop();
             if (worker == null) stopSelf(); // monitoring is off: don't start it just to silence
             return worker == null ? START_NOT_STICKY : START_STICKY;
         }
+        History.init(this);
         createChannels(this);
         Notification n = statusNotification("Запуск мониторинга…");
         if (Build.VERSION.SDK_INT >= 34) {
@@ -165,7 +121,8 @@ public class MonitorService extends Service implements Runnable {
     @Override
     public void onDestroy() {
         Log.i(TAG, "STOP monitoring");
-        stopAlarm();
+        History.flush();
+        Sound.stop();
         running = false;
         if (worker != null) worker.interrupt();
         worker = null;
@@ -214,8 +171,7 @@ public class MonitorService extends Service implements Runnable {
                             handleStatus(f.text);
                             lastOk = System.currentTimeMillis();
                             if (offlineAlerted) {
-                                stopAlarm();
-                                info("✅ Связь с зарядкой восстановлена");
+                                info("✅ Связь с зарядкой восстановлена", "Connection restored");
                                 offlineAlerted = false;
                             }
                         }
@@ -230,9 +186,11 @@ public class MonitorService extends Service implements Runnable {
                 if (!offlineAlerted && System.currentTimeMillis() - lastOk > OFFLINE_MS) {
                     alert("⚠ Зарядка не отвечает",
                             "Нет связи с зарядкой больше " + OFFLINE_MS / 1000
-                                    + " с. Возможно, пропал свет или выключена раздача Wi‑Fi.");
+                                    + " с. Возможно, пропал свет или выключена раздача Wi‑Fi.",
+                            "Lost connection to the charger");
                     offlineAlerted = true;
                     wasCharging = false;
+                    dropAt = 0;
                 }
                 // The hotspot may have come back on a different subnet: look for the charger again.
                 if (running && System.currentTimeMillis() - lastScan > SCAN_EVERY_MS) {
@@ -244,7 +202,7 @@ public class MonitorService extends Service implements Runnable {
                         if (!parts[0].equals(ip)) {
                             ip = parts[0];
                             p.edit().putString(Prefs.IP, ip).apply();
-                            info("Зарядка найдена: " + ip);
+                            info("Зарядка найдена: " + ip, null);
                         }
                         version = parts[1];
                         p.edit().putString(Prefs.VERSION, version).apply();
@@ -263,10 +221,17 @@ public class MonitorService extends Service implements Runnable {
         JSONObject d = o.optJSONObject("dps");
         if (d == null && o.optJSONObject("data") != null) d = o.getJSONObject("data").optJSONObject("dps");
         if (d == null) return;
+        long tNow = System.currentTimeMillis();
+        History.raw(tNow, json);
         Iterator<String> it = d.keys();
         while (it.hasNext()) {
             String k = it.next();
-            dps.put(k, d.get(k));
+            Object nv = d.get(k), ov = dps.get(k);
+            // Log every change of the "slow" data points (state, faults, settings...) so a failure can be explained later.
+            if (ov != null && !ov.equals(nv) && !VOLATILE.contains("," + k + ",")) {
+                History.change(tNow, k, String.valueOf(ov), String.valueOf(nv));
+            }
+            dps.put(k, nv);
         }
         lastDps = new JSONObject(dps).toString();
 
@@ -276,17 +241,37 @@ public class MonitorService extends Service implements Runnable {
         double thr = parse(p.getString(Prefs.THRESHOLD, "3"), 3);
         String dpState = p.getString(Prefs.DP_STATE, "").trim();
         String errVal = p.getString(Prefs.STATE_ERROR, "").trim();
+        String stateNow = (!dpState.isEmpty() && dps.containsKey(dpState)) ? String.valueOf(dps.get(dpState)) : "";
+
+        // 5-minute candles of voltage and current for the chart.
+        String dpV = p.getString(Prefs.DP_VOLTAGE, "102").trim();
+        double vNow = (!dpV.isEmpty() && dps.containsKey(dpV)) ? parse(String.valueOf(dps.get(dpV)), 0) / 10.0 : Double.NaN;
+        double aNow = (!dpCur.isEmpty() && dps.containsKey(dpCur)) ? parse(String.valueOf(dps.get(dpCur)), 0) / (scale == 0 ? 1 : scale) : Double.NaN;
+        History.sample(tNow, vNow, aNow);
 
         StringBuilder st = new StringBuilder();
         if (!dpCur.isEmpty() && dps.containsKey(dpCur)) {
             double amps = parse(String.valueOf(dps.get(dpCur)), 0) / (scale == 0 ? 1 : scale);
             boolean charging = amps >= thr;
-            if (haveCurrent && wasCharging && !charging) {
-                alert("⚡ Ток пропал — машина не заряжается",
-                        String.format(Locale.US, "Ток упал до %.1f A (порог %.1f A).", amps, thr));
-            }
-            if (haveCurrent && !wasCharging && charging) {
-                info(String.format(Locale.US, "Зарядка идёт: %.1f A", amps));
+            long now = System.currentTimeMillis();
+            if (charging) {
+                dropAt = 0;
+                if (haveCurrent && !wasCharging) {
+                    info(String.format(Locale.US, "🔌 Зарядка началась: %.1f A", amps), "Charge started");
+                }
+            } else {
+                if (haveCurrent && wasCharging) dropAt = now; // current just vanished: decide failure vs. normal end shortly
+                if (dropAt > 0) {
+                    if (STATE_FINISH.equalsIgnoreCase(stateNow)) {
+                        info("🔋 Зарядка завершена", "Charge complete");
+                        dropAt = 0;
+                    } else if (now - dropAt >= DROP_CONFIRM_MS) {
+                        alert("⚡ Ток пропал — машина не заряжается",
+                                String.format(Locale.US, "Ток упал до %.1f A (порог %.1f A), зарядка не сообщила о завершении.", amps, thr),
+                                "Charging stopped. No current.");
+                        dropAt = 0;
+                    }
+                }
             }
             wasCharging = charging;
             haveCurrent = true;
@@ -299,18 +284,17 @@ public class MonitorService extends Service implements Runnable {
             double volts = parse(String.valueOf(dps.get(dpVolt)), 0) / 10.0;
             st.append(String.format(Locale.US, " · %.0f В", volts));
         }
-        if (!dpState.isEmpty() && dps.containsKey(dpState)) {
-            String sv = String.valueOf(dps.get(dpState));
-            st.append(" · статус: ").append(sv);
-            boolean isErr = !errVal.isEmpty() && errVal.equalsIgnoreCase(sv);
-            if (isErr && !errorActive) alert("⚠ Ошибка зарядки", "Зарядка сообщает статус: " + sv);
+        if (!stateNow.isEmpty()) {
+            st.append(" · статус: ").append(stateNow);
+            boolean isErr = !errVal.isEmpty() && errVal.equalsIgnoreCase(stateNow);
+            if (isErr && !errorActive) alert("⚠ Ошибка зарядки", "Зарядка сообщает статус: " + stateNow, "Charger error");
             errorActive = isErr;
         }
         String dpFault = p.getString(Prefs.DP_FAULT, "10").trim();
         if (!dpFault.isEmpty() && dps.containsKey(dpFault)) {
             int bits = (int) parse(String.valueOf(dps.get(dpFault)), 0);
             if (bits != 0 && bits != faultBits) {
-                alert("⚠ Неисправность зарядки", "Коды: " + faultNames(bits));
+                alert("⚠ Неисправность зарядки", "Коды: " + faultNames(bits), "Charger fault");
             }
             faultBits = bits;
             if (bits != 0) st.append(" · НЕИСПРАВНОСТЬ: ").append(faultNames(bits));
@@ -326,7 +310,7 @@ public class MonitorService extends Service implements Runnable {
         nm.createNotificationChannel(s);
         nm.deleteNotificationChannel("alert_v2");
         nm.deleteNotificationChannel("alert_v3");
-        // The alarm melody is played by the service itself (so it can be silenced); the channel only pops up and vibrates.
+        // Sound is produced by Sound.java (voice or looping melody) so it can be switched off; the channel only pops up and vibrates.
         NotificationChannel a = new NotificationChannel(CH_ALERT, "Сбой зарядки", NotificationManager.IMPORTANCE_HIGH);
         a.setSound(null, null);
         a.enableVibration(true);
@@ -360,9 +344,11 @@ public class MonitorService extends Service implements Runnable {
         getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification(s));
     }
 
-    private void alert(String title, String text) {
+    /** A problem: loud notification, then either the spoken phrase (once) or the looping melody. */
+    private void alert(String title, String text, String phrase) {
         Log.w(TAG, "ALERT " + title + " | " + text);
         lastEvent = time() + "  " + title;
+        History.event(System.currentTimeMillis(), "alert", title, text, new JSONObject(dps).toString());
         Intent silence = new Intent(this, MonitorService.class).setAction(ACTION_SILENCE);
         PendingIntent silencePi = PendingIntent.getService(this, 2, silence, PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this, CH_ALERT)
@@ -377,12 +363,15 @@ public class MonitorService extends Service implements Runnable {
                 .addAction(new Notification.Action.Builder(null, "🔕 Выключить звук", silencePi).build())
                 .build();
         getSystemService(NotificationManager.class).notify(alertId++, n);
-        startAlarm(this);
+        if (Prefs.melodyMode(this)) Sound.melody(this, true);
+        else Sound.speak(this, phrase);
     }
 
-    private void info(String title) {
+    /** A normal event: quiet notification; spoken in voice mode only (phrase == null means never spoken). */
+    private void info(String title, String phrase) {
         Log.i(TAG, "EVENT " + title);
         lastEvent = time() + "  " + title;
+        History.event(System.currentTimeMillis(), "info", title, "", new JSONObject(dps).toString());
         Notification n = new Notification.Builder(this, CH_STATUS)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
                 .setContentTitle(title)
@@ -390,6 +379,7 @@ public class MonitorService extends Service implements Runnable {
                 .setContentIntent(openApp())
                 .build();
         getSystemService(NotificationManager.class).notify(alertId++, n);
+        if (phrase != null && !Prefs.melodyMode(this)) Sound.speak(this, phrase);
     }
 
     // ------------------------------------------------------------------ utils

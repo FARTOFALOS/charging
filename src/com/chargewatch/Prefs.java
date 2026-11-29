@@ -15,6 +15,12 @@ final class Prefs {
     static final String STATE_ERROR = "state_error";
     static final String DP_VOLTAGE = "dp_voltage";
     static final String DP_FAULT = "dp_fault";
+    /** "voice" = speak what happened once (default); "melody" = loop an alarm until switched off. */
+    static final String ALARM_MODE = "alarm_mode";
+
+    static boolean melodyMode(Context c) {
+        return "melody".equals(get(c).getString(ALARM_MODE, "voice"));
+    }
 
     static SharedPreferences get(Context c) {
         return c.getSharedPreferences("chargewatch", Context.MODE_PRIVATE);
