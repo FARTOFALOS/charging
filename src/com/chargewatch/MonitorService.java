@@ -60,6 +60,9 @@ public class MonitorService extends Service implements Runnable {
     public static volatile String lastDps = "";
     public static volatile String lastEvent = "";
     public static volatile long lastFrameAt = 0;
+    /** Energy of the running session split by tariff zone (for the live cost on the home screen). */
+    public static volatile double liveKwhDay = 0, liveKwhNight = 0;
+    public static volatile String liveSource = "";
 
     // ------------------------------------------------------------------ control commands (queued by the screen / automations)
 
@@ -148,9 +151,14 @@ public class MonitorService extends Service implements Runnable {
     private long dropAt = 0;
 
     // session being tracked
-    private long sT0 = 0;
-    private double sMinV, sMaxV, sMaxA, sSumA, sKwh;
+    private long sT0 = 0, sPlug = 0;
+    private double sMinV, sMaxV, sMaxA, sSumA, sKwh, sPeakKw, sKwhDay, sKwhNight, sLastKwh, sStartV, sEndV;
     private int sN;
+    private String sSource = "";
+    // when the car was plugged in (0 = unknown) and which start command we sent last
+    private long plugAt = 0, lastStartCmdAt = 0;
+    private boolean seenUnplugged = false;
+    private String lastStartCmd = null;
 
     // warnings / automations
     private boolean lowVActive, highVActive, tempActive, pluggedAlerted;
@@ -195,6 +203,7 @@ public class MonitorService extends Service implements Runnable {
             if (worker == null) stopSelf(); // monitoring is off: don't start it just to silence
             return worker == null ? START_NOT_STICKY : START_STICKY;
         }
+        Prefs.migrate(this);
         History.init(this);
         createChannels(this);
         Notification n = statusNotification("Запуск мониторинга…");
@@ -269,6 +278,10 @@ public class MonitorService extends Service implements Runnable {
                     while (connected && (cmd = cmdQueue.poll()) != null) {
                         c.sendControl(cmd.dps.toString());
                         verifying.add(new Object[]{cmd.label, cmd.dps, Long.valueOf(System.currentTimeMillis() + VERIFY_MS)});
+                        if (cmd.dps.has("124") && "OpenCharging".equals(cmd.dps.optString("124"))) {
+                            lastStartCmd = cmd.label.startsWith("Расписание") ? "по расписанию" : "из приложения (кнопка «Запустить»)";
+                            lastStartCmdAt = System.currentTimeMillis();
+                        }
                         note("🎛 Команда: " + cmd.label);
                         nextQuery = 0; // read the result back right away
                     }
@@ -381,14 +394,20 @@ public class MonitorService extends Service implements Runnable {
         double tempC = dps.containsKey("110") ? dbl(dps.get("110"), 0) / 10.0 : Double.NaN;
 
         History.sample(tNow, volts, amps);
+        History.maintain(this, tNow);
+
+        // when the car was plugged in: known only if we saw it unplugged first
+        if ("no_connet".equals(stateNow)) { plugAt = 0; seenUnplugged = true; }
+        else if (!stateNow.isEmpty() && plugAt == 0 && seenUnplugged) { plugAt = tNow; seenUnplugged = false; }
 
         StringBuilder st = new StringBuilder();
         if (!Double.isNaN(amps)) {
             boolean charging = amps >= thr;
             if (charging) {
                 dropAt = 0;
-                if (sT0 == 0) startSession(tNow, ctimeMs(dps.get("120")), kwh);
-                trackSession(volts, amps, kwh);
+                double kw = dps.containsKey("109") ? dbl(dps.get("109"), 0) / 10.0 : Double.NaN;
+                if (sT0 == 0) startSession(tNow, ctimeMs(dps.get("120")), kwh, volts, kw);
+                trackSession(tNow, volts, amps, kwh, kw);
                 if (haveCurrent && !wasCharging) {
                     info(String.format(Locale.US, "🔌 Зарядка началась: %.1f A", amps), "Charge started");
                 }
@@ -440,16 +459,44 @@ public class MonitorService extends Service implements Runnable {
 
     // ------------------------------------------------------------------ sessions
 
-    private void startSession(long now, long ctimeMs, double kwh) {
-        sT0 = ctimeMs > 0 ? now - ctimeMs : now;
-        sMinV = 1e9; sMaxV = 0; sMaxA = 0; sSumA = 0; sN = 0; sKwh = Double.isNaN(kwh) ? 0 : kwh;
-        Log.i(TAG, "SESSION start");
+    /** How this session began, judged from what the app saw and sent just before. */
+    private String guessSource(long now) {
+        if (!haveCurrent) return "началась до включения мониторинга";
+        if (lastStartCmd != null && now - lastStartCmdAt < 120000) return lastStartCmd;
+        return "автоматически после подключения (зарядка / машина / Tuya)";
     }
 
-    private void trackSession(double volts, double amps, double kwh) {
-        if (!Double.isNaN(volts) && volts > 50) { sMinV = Math.min(sMinV, volts); sMaxV = Math.max(sMaxV, volts); }
+    private void startSession(long now, long ctimeMs, double kwh, double volts, double kw) {
+        sT0 = ctimeMs > 0 ? now - ctimeMs : now;
+        sPlug = plugAt;
+        sSource = guessSource(now);
+        sMinV = 1e9; sMaxV = 0; sMaxA = 0; sSumA = 0; sN = 0; sPeakKw = 0;
+        sKwh = Double.isNaN(kwh) ? 0 : kwh;
+        sKwhDay = sKwhNight = 0;
+        sLastKwh = sKwh;
+        // energy already delivered before we first saw the session belongs to the zone it started in
+        if (sKwh > 0) { if (Tariff.nightAt(this, sT0)) sKwhNight = sKwh; else sKwhDay = sKwh; }
+        sStartV = (!Double.isNaN(volts) && volts > 50) ? volts : 0;
+        liveSource = sSource;
+        liveKwhDay = sKwhDay;
+        liveKwhNight = sKwhNight;
+        Log.i(TAG, "SESSION start: " + sSource);
+    }
+
+    private void trackSession(long now, double volts, double amps, double kwh, double kw) {
+        if (!Double.isNaN(volts) && volts > 50) { sMinV = Math.min(sMinV, volts); sMaxV = Math.max(sMaxV, volts); sEndV = volts; }
         if (!Double.isNaN(amps)) { sMaxA = Math.max(sMaxA, amps); sSumA += amps; sN++; }
-        if (!Double.isNaN(kwh)) sKwh = Math.max(sKwh, kwh);
+        if (!Double.isNaN(kw)) sPeakKw = Math.max(sPeakKw, kw);
+        if (!Double.isNaN(kwh)) {
+            sKwh = Math.max(sKwh, kwh);
+            if (kwh > sLastKwh) {
+                // energy is attributed to the tariff zone it was delivered in
+                if (Tariff.nightAt(this, now)) sKwhNight += kwh - sLastKwh; else sKwhDay += kwh - sLastKwh;
+                sLastKwh = kwh;
+            }
+        }
+        liveKwhDay = sKwhDay;
+        liveKwhNight = sKwhNight;
     }
 
     private void endSession(String reason) {
@@ -457,13 +504,22 @@ public class MonitorService extends Service implements Runnable {
         long now = System.currentTimeMillis();
         if (now - sT0 >= 60000) {
             History.Session s = new History.Session();
+            s.plugAt = sPlug;
             s.t0 = sT0; s.t1 = now; s.kwh = sKwh;
             s.minV = sMinV > 1e8 ? 0 : sMinV; s.maxV = sMaxV; s.maxA = sMaxA; s.avgA = sN > 0 ? sSumA / sN : 0;
+            s.peakKw = sPeakKw; s.startV = sStartV; s.endV = sEndV; s.setA = Math.max(0, currentSetpoint());
+            double tot = sKwhDay + sKwhNight;
+            if (tot > 0) { s.kwhDay = sKwhDay * sKwh / tot; s.kwhNight = sKwhNight * sKwh / tot; } else s.kwhDay = sKwh;
+            s.pDay = Tariff.dayPrice(this);
+            s.pNight = Tariff.nightPrice(this);
+            s.source = sSource;
             s.reason = reason;
             History.addSession(s);
-            Log.i(TAG, String.format(Locale.US, "SESSION end: %s %.2f kWh", reason, sKwh));
+            Log.i(TAG, String.format(Locale.US, "SESSION end: %s %.2f kWh (day %.2f, night %.2f)", reason, sKwh, s.kwhDay, s.kwhNight));
         }
         sT0 = 0;
+        liveKwhDay = liveKwhNight = 0;
+        liveSource = "";
         sagActive = false;
         sagSince = okSince = 0;
         limitDone = false;

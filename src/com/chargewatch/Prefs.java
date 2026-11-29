@@ -29,8 +29,13 @@ final class Prefs {
     static final String TG_CHAT = "tg_chat";
     // safety + money + car
     static final String MAX_AMPS = "max_amps";      // hard cap for any current this app may set
-    static final String TARIFF = "tariff";          // price per kWh
+    static final String TARIFF = "tariff";          // day price per kWh
+    static final String TARIFF_NIGHT = "tariff_night";
+    static final String NIGHT_ON = "night_on";      // two-zone meter: cheaper night price
+    static final String NIGHT_START = "night_start";
+    static final String NIGHT_END = "night_end";
     static final String CURRENCY = "currency";
+    static final String HISTORY_DAYS = "history_days"; // how long candles, events and changes are kept
     static final String CAR_KWH = "car_kwh";        // usable battery capacity, kWh
     static final String START_PCT = "start_pct";    // battery % when this session was plugged in
     static final String TARGET_PCT = "target_pct";  // wanted battery %
@@ -47,8 +52,21 @@ final class Prefs {
 
     static final String[] STRING_KEYS = {IP, DEV_ID, VERSION, DP_CURRENT, CURRENT_SCALE, DP_STATE, STATE_ERROR,
             DP_VOLTAGE, DP_FAULT, THRESHOLD, LOW_V, HIGH_V, PLUGGED_MIN, TEMP_MAX, ALARM_MODE, TG_TOKEN, TG_CHAT,
-            MAX_AMPS, TARIFF, CURRENCY, CAR_KWH, START_PCT, TARGET_PCT, EFF, AUTO_SAG, SAG_V, SAG_A, AUTO_KWH,
-            AUTO_PCT, SCHED_ON, SCHED_START, SCHED_STOP};
+            MAX_AMPS, TARIFF, TARIFF_NIGHT, NIGHT_ON, NIGHT_START, NIGHT_END, CURRENCY, HISTORY_DAYS, CAR_KWH, START_PCT,
+            TARGET_PCT, EFF, AUTO_SAG, SAG_V, SAG_A, AUTO_KWH, AUTO_PCT, SCHED_ON, SCHED_START, SCHED_STOP};
+
+    /**
+     * One-time clean-up of values that were only defaults of an earlier version (saved by the settings screen):
+     * the 20 A current cap (now the charger's own 32 A) and the "0" tariff (now Ukraine's two-zone household tariff).
+     */
+    static void migrate(Context c) {
+        SharedPreferences p = get(c);
+        if (p.getBoolean("mig_v3", false)) return;
+        SharedPreferences.Editor e = p.edit();
+        if ("20".equals(p.getString(MAX_AMPS, null))) e.remove(MAX_AMPS);
+        if ("0".equals(p.getString(TARIFF, null))) e.remove(TARIFF);
+        e.putBoolean("mig_v3", true).apply();
+    }
 
     static SharedPreferences get(Context c) {
         return c.getSharedPreferences("chargewatch", Context.MODE_PRIVATE);
@@ -60,8 +78,13 @@ final class Prefs {
 
     private static String def(String key) {
         switch (key) {
-            case MAX_AMPS: return "20";
-            case TARIFF: return "0";
+            case MAX_AMPS: return "32";
+            case TARIFF: return "4.32";
+            case TARIFF_NIGHT: return "2.16";
+            case NIGHT_ON: return "1";
+            case NIGHT_START: return "23:00";
+            case NIGHT_END: return "07:00";
+            case HISTORY_DAYS: return "7";
             case CURRENCY: return "грн";
             case LOW_V: return "200";
             case HIGH_V: return "250";
@@ -99,7 +122,7 @@ final class Prefs {
     }
 
     static boolean flag(Context c, String key) {
-        return "1".equals(get(c).getString(key, "0"));
+        return "1".equals(str(c, key)); // str() applies the per-key default (the two-zone tariff is on by default)
     }
 
     private Prefs() { }

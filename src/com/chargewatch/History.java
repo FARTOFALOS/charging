@@ -29,11 +29,14 @@ import java.util.TreeMap;
 final class History {
     private History() { }
 
-    static final long BUCKET = 5 * 60 * 1000L;
-    private static final long KEEP_MS = 8L * 24 * 3600 * 1000;
-    private static final int MAX_EVENTS = 200, MAX_CHANGES = 400, MAX_RAW = 60, MAX_RECENT = 300, CTX_POINTS = 90;
+    /** Base candle size. Bigger timeframes (5 min, 1 h, ...) are built from these on the fly, like in a trading terminal. */
+    static final long BUCKET = 60 * 1000L;
+    private static final long DAY = 24L * 3600 * 1000;
+    private static final int MAX_EVENTS = 1000, MAX_CHANGES = 1500, MAX_RAW = 60, MAX_RECENT = 300, CTX_POINTS = 90;
+    private static long keepMs = 7 * DAY;
+    private static long lastPrune = 0;
 
-    /** One 5-minute candle: open/high/low/close for voltage (V) and current (A). */
+    /** One candle: open/high/low/close for voltage (V) and current (A). */
     static final class Candle {
         long t;
         float vo, vh, vl, vc, ao, ah, al, ac;
@@ -57,9 +60,15 @@ final class History {
 
     /** One charging session (plug-in to finish or interruption). */
     static final class Session {
-        long t0, t1;
-        double kwh, minV, maxV, maxA, avgA;
-        String reason = "";
+        long plugAt;               // when the car was first seen plugged in (0 = unknown)
+        long t0, t1;               // charging started / ended
+        double kwh, minV, maxV, maxA, avgA, peakKw;
+        double startV, endV;       // grid voltage at the start and at the end
+        int setA;                  // current limit set in the charger
+        double kwhDay, kwhNight;   // energy split by tariff zone
+        double pDay, pNight;       // prices that applied (0 = not recorded)
+        String source = "";        // how it started: plug-in, app, schedule, ...
+        String reason = "";        // how it ended
         boolean demo;
     }
 
@@ -86,7 +95,8 @@ final class History {
             if (loaded) return;
             dir = c.getApplicationContext().getFilesDir();
             loaded = true;
-            long minT = System.currentTimeMillis() - KEEP_MS;
+            keepMs = keepFor(c);
+            long minT = System.currentTimeMillis() - keepMs;
             for (String line : readLines("candles.csv")) {
                 try {
                     String[] f = line.split(",");
@@ -119,6 +129,11 @@ final class History {
                     s.t0 = o.getLong("t0"); s.t1 = o.getLong("t1"); s.kwh = o.getDouble("kwh");
                     s.minV = o.optDouble("minV", 0); s.maxV = o.optDouble("maxV", 0);
                     s.maxA = o.optDouble("maxA", 0); s.avgA = o.optDouble("avgA", 0); s.reason = o.optString("reason");
+                    s.plugAt = o.optLong("plugAt", 0); s.peakKw = o.optDouble("peakKw", 0);
+                    s.startV = o.optDouble("startV", 0); s.endV = o.optDouble("endV", 0); s.setA = o.optInt("setA", 0);
+                    s.kwhDay = o.optDouble("kwhDay", 0); s.kwhNight = o.optDouble("kwhNight", 0);
+                    s.pDay = o.optDouble("pDay", 0); s.pNight = o.optDouble("pNight", 0); s.source = o.optString("source");
+                    if (s.kwhDay + s.kwhNight <= 0) s.kwhDay = s.kwh;
                     sessions.add(s);
                 } catch (Exception ignored) { }
             }
@@ -131,7 +146,98 @@ final class History {
                     changes.add(c2);
                 } catch (Exception ignored) { }
             }
+            pruneLocked(System.currentTimeMillis());
         }
+    }
+
+    static long keepFor(Context c) {
+        return (long) (Math.max(1, Prefs.num(c, Prefs.HISTORY_DAYS)) * DAY);
+    }
+
+    /** Sessions are the wallet's records: kept much longer than the chart history. */
+    private static final long SESSION_KEEP_MS = 800 * DAY;
+
+    /** Removes everything older than the retention period (once an hour at most). */
+    static void maintain(Context c, long now) {
+        synchronized (L) {
+            if (now - lastPrune < 3600000L) return;
+            keepMs = keepFor(c);
+            pruneLocked(now);
+        }
+    }
+
+    private static void pruneLocked(long now) {
+        lastPrune = now;
+        long min = now - keepMs;
+        boolean cs = !candles.headMap(min).isEmpty();
+        candles.headMap(min).clear();
+        boolean ev = false, ch = false, ss = false;
+        for (Iterator<Event> it = events.iterator(); it.hasNext(); ) if (it.next().t < min) { it.remove(); ev = true; }
+        for (Iterator<Change> it = changes.iterator(); it.hasNext(); ) if (it.next().t < min) { it.remove(); ch = true; }
+        for (Iterator<Session> it = sessions.iterator(); it.hasNext(); ) if (it.next().t1 < now - SESSION_KEEP_MS) { it.remove(); ss = true; }
+        if (cs) rewriteCandles();
+        if (ev) rewriteEvents();
+        if (ch) rewriteChanges();
+        if (ss) rewriteSessions();
+    }
+
+    private static void rewriteChanges() {
+        if (dir == null) return;
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(dir, "changes.tsv"), false), "UTF-8")) {
+            for (Change c : changes) w.write(c.t + "\t" + c.dp + "\t" + c.from + "\t" + c.to + "\n");
+        } catch (Exception ignored) { }
+    }
+
+    private static void rewriteSessions() {
+        if (dir == null) return;
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(dir, "sessions.jsonl"), false), "UTF-8")) {
+            for (Session s : sessions) if (!s.demo) { w.write(sessionJson(s).toString()); w.write("\n"); }
+        } catch (Exception ignored) { }
+    }
+
+    private static JSONObject sessionJson(Session s) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("t0", s.t0); o.put("t1", s.t1); o.put("kwh", s.kwh); o.put("minV", s.minV);
+            o.put("maxV", s.maxV); o.put("maxA", s.maxA); o.put("avgA", s.avgA); o.put("reason", s.reason);
+            o.put("plugAt", s.plugAt); o.put("peakKw", s.peakKw); o.put("startV", s.startV); o.put("endV", s.endV);
+            o.put("setA", s.setA); o.put("kwhDay", s.kwhDay); o.put("kwhNight", s.kwhNight);
+            o.put("pDay", s.pDay); o.put("pNight", s.pNight); o.put("source", s.source);
+        } catch (Exception ignored) { }
+        return o;
+    }
+
+    /** Candles of any timeframe built from the 1-minute base candles (open of the first, close of the last, extremes of all). */
+    static List<Candle> aggregated(long since, long tf) {
+        synchronized (L) {
+            ArrayList<Candle> out = new ArrayList<>();
+            Candle acc = null;
+            for (Candle k : candles.tailMap(since - since % tf, true).values()) {
+                long b = k.t - k.t % tf;
+                if (acc == null || acc.t != b) {
+                    acc = new Candle();
+                    acc.t = b;
+                    out.add(acc);
+                }
+                if (k.hasV) {
+                    if (!acc.hasV) { acc.vo = k.vo; acc.vh = k.vh; acc.vl = k.vl; acc.hasV = true; }
+                    else { acc.vh = Math.max(acc.vh, k.vh); acc.vl = Math.min(acc.vl, k.vl); }
+                    acc.vc = k.vc;
+                }
+                if (k.hasA) {
+                    if (!acc.hasA) { acc.ao = k.ao; acc.ah = k.ah; acc.al = k.al; acc.hasA = true; }
+                    else { acc.ah = Math.max(acc.ah, k.ah); acc.al = Math.min(acc.al, k.al); }
+                    acc.ac = k.ac;
+                }
+                acc.n += k.n;
+            }
+            return out;
+        }
+    }
+
+    /** Time of the oldest stored candle (0 when there is none). */
+    static long oldestCandle() {
+        synchronized (L) { return candles.isEmpty() ? 0 : candles.firstKey(); }
     }
 
     /** Writes the unfinished candle so a restart does not lose it. */
@@ -185,12 +291,7 @@ final class History {
     static void addSession(Session s) {
         synchronized (L) {
             sessions.add(s);
-            try {
-                JSONObject o = new JSONObject();
-                o.put("t0", s.t0); o.put("t1", s.t1); o.put("kwh", s.kwh); o.put("minV", s.minV);
-                o.put("maxV", s.maxV); o.put("maxA", s.maxA); o.put("avgA", s.avgA); o.put("reason", s.reason);
-                appendLine("sessions.jsonl", o.toString());
-            } catch (Exception ignored) { }
+            appendLine("sessions.jsonl", sessionJson(s).toString());
         }
     }
 
@@ -272,41 +373,64 @@ final class History {
         synchronized (L) { return new ArrayList<>(raws); }
     }
 
-    /** Debug: fills memory (not the files) with two synthetic days so the chart can be inspected. */
+    /** Debug: fills memory (not the files) with synthetic 1-minute candles (3 days) and ~5 months of sessions. */
     static void seedDemo() {
         synchronized (L) {
             long now = System.currentTimeMillis();
-            long start = now - now % BUCKET - 2L * 24 * 3600 * 1000;
+            long start = now - now % BUCKET - 3L * DAY;
             java.util.Random r = new java.util.Random(7);
             double v = 222;
+            java.util.Calendar cal = java.util.Calendar.getInstance();
             for (long t = start; t < now - BUCKET; t += BUCKET) {
+                cal.setTimeInMillis(t);
+                int hour = cal.get(java.util.Calendar.HOUR_OF_DAY);
+                // the grid sags in the evening peak (18-23) and recovers at night
+                double base = (hour >= 18 && hour < 23) ? 211 : (hour >= 23 || hour < 6) ? 223 : 219;
                 Candle k = new Candle();
                 k.t = t; k.hasV = k.hasA = true; k.vo = (float) v;
                 double lo = v, hi = v;
-                for (int i = 0; i < 10; i++) {
-                    v += r.nextGaussian() * 1.4 + (222 - v) * 0.08;
-                    if (r.nextInt(400) == 0) v -= 28;
+                for (int i = 0; i < 6; i++) {
+                    v += r.nextGaussian() * 1.1 + (base - v) * 0.06;
+                    if (r.nextInt(900) == 0) v -= 22;
                     lo = Math.min(lo, v); hi = Math.max(hi, v);
                 }
                 k.vc = (float) v; k.vh = (float) hi; k.vl = (float) lo;
-                boolean on = ((t / BUCKET) % 220) < 150;
+                boolean on = hour >= 23 || hour < 5;
                 k.ao = k.ac = on ? 18.8f : 0f; k.ah = on ? 19.4f : 0f; k.al = on ? 18.2f : 0f;
-                k.n = 300;
+                k.n = 60;
                 candles.put(t, k);
             }
-            // synthetic sessions (memory only) for the statistics screen
+            // synthetic sessions (memory only) for the statistics and wallet screens: mostly night charging
             java.util.Random rs = new java.util.Random(11);
-            for (int i = 13; i >= 0; i--) {
-                if (rs.nextInt(5) == 0) continue;
+            String[] sources = {"подключение (автозапуск)", "приложение", "расписание", "Tuya / машина"};
+            for (int i = 150; i >= 0; i--) {
+                if (rs.nextInt(4) == 0) continue;
                 Session s = new Session();
                 s.demo = true;
-                s.t1 = now - i * 24L * 3600 * 1000 - rs.nextInt(6 * 3600 * 1000);
-                double hours = 1 + rs.nextDouble() * 6;
-                s.t0 = s.t1 - (long) (hours * 3600 * 1000);
-                s.avgA = 17 + rs.nextDouble() * 2; s.maxA = s.avgA + 0.6;
-                s.kwh = hours * s.avgA * 0.215;
+                boolean night = rs.nextInt(5) != 0;
+                cal.setTimeInMillis(now - i * DAY);
+                cal.set(java.util.Calendar.HOUR_OF_DAY, night ? 22 + rs.nextInt(2) : 8 + rs.nextInt(8));
+                cal.set(java.util.Calendar.MINUTE, rs.nextInt(60));
+                s.plugAt = cal.getTimeInMillis() - rs.nextInt(40) * 60000L;
+                s.t0 = cal.getTimeInMillis();
+                double hours = 1.5 + rs.nextDouble() * 6;
+                s.t1 = s.t0 + (long) (hours * 3600 * 1000);
+                s.avgA = 17 + rs.nextDouble() * 2; s.maxA = s.avgA + 0.6; s.setA = 18;
+                s.kwh = hours * s.avgA * 0.215; s.peakKw = s.maxA * 0.225;
                 s.minV = 198 + rs.nextInt(15); s.maxV = 224 + rs.nextInt(8);
-                s.reason = rs.nextInt(6) == 0 ? "прервана" : "завершена";
+                s.startV = s.minV + 4; s.endV = s.maxV - 3;
+                // split by clock: night 23:00-07:00
+                double nightH = 0, dayH = 0;
+                for (long t = s.t0; t < s.t1; t += 60000L) {
+                    cal.setTimeInMillis(t);
+                    int hr = cal.get(java.util.Calendar.HOUR_OF_DAY);
+                    if (hr >= 23 || hr < 7) nightH += 1; else dayH += 1;
+                }
+                double tot = Math.max(1, nightH + dayH);
+                s.kwhNight = s.kwh * nightH / tot; s.kwhDay = s.kwh * dayH / tot;
+                s.pDay = 4.32; s.pNight = 2.16;
+                s.source = sources[rs.nextInt(sources.length)];
+                s.reason = rs.nextInt(8) == 0 ? "прервана" : "завершена";
                 sessions.add(s);
             }
             // two synthetic events with data snapshots, to inspect the event screen
