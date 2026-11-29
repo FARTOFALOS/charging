@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -38,6 +39,8 @@ import java.util.TreeMap;
 public class MonitorService extends Service implements Runnable {
     public static final String ACTION_STOP = "com.chargewatch.STOP";
     public static final String ACTION_SILENCE = "com.chargewatch.SILENCE";
+    // Read from a PC with: adb logcat -d -s ChargeWatch   (never logs the local key)
+    static final String TAG = "ChargeWatch";
     static final String CH_STATUS = "status";
     static final String CH_ALERT = "alert_v4";
     static final long ALARM_MAX_MS = 120000;
@@ -152,6 +155,7 @@ public class MonitorService extends Service implements Runnable {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chargewatch:monitor");
             wakeLock.acquire();
+            Log.i(TAG, "START monitoring");
             worker = new Thread(this, "charge-monitor");
             worker.start();
         }
@@ -160,6 +164,7 @@ public class MonitorService extends Service implements Runnable {
 
     @Override
     public void onDestroy() {
+        Log.i(TAG, "STOP monitoring");
         stopAlarm();
         running = false;
         if (worker != null) worker.interrupt();
@@ -350,11 +355,13 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void setStatus(String s) {
+        if (!s.equals(lastStatus)) Log.i(TAG, "STATUS " + s);
         lastStatus = s;
         getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification(s));
     }
 
     private void alert(String title, String text) {
+        Log.w(TAG, "ALERT " + title + " | " + text);
         lastEvent = time() + "  " + title;
         Intent silence = new Intent(this, MonitorService.class).setAction(ACTION_SILENCE);
         PendingIntent silencePi = PendingIntent.getService(this, 2, silence, PendingIntent.FLAG_IMMUTABLE);
@@ -374,6 +381,7 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void info(String title) {
+        Log.i(TAG, "EVENT " + title);
         lastEvent = time() + "  " + title;
         Notification n = new Notification.Builder(this, CH_STATUS)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
