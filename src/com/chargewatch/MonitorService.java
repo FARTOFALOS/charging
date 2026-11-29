@@ -18,22 +18,25 @@ import org.json.JSONObject;
 
 import java.net.SocketTimeoutException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * Foreground service: keeps a direct LAN connection to the Tuya charger and polls its status.
- * It reports what happened either by voice (once) or by a looping melody, depending on the
- * mode chosen on the screen: charge started, charge complete, charging stopped (current lost),
- * charger error / fault, connection lost and restored.
+ * Foreground service: keeps a direct LAN connection to the Tuya charger, polls its status, reports events
+ * (voice or looping melody, optional Telegram), keeps session statistics, runs the user's automations and
+ * executes control commands queued by the screen (current, start/stop, timers, ...).
  */
 public class MonitorService extends Service implements Runnable {
     public static final String ACTION_STOP = "com.chargewatch.STOP";
     public static final String ACTION_SILENCE = "com.chargewatch.SILENCE";
-    // Read from a PC with: adb logcat -d -s ChargeWatch   (never logs the local key)
+    // Read from a PC with: adb logcat -d -s ChargeWatch   (never logs the local key or the Telegram token)
     static final String TAG = "ChargeWatch";
     static final String CH_STATUS = "status";
     static final String CH_ALERT = "alert_v4";
@@ -44,26 +47,120 @@ public class MonitorService extends Service implements Runnable {
     static final long SCAN_EVERY_MS = 30000;
     /** After the current vanishes, wait this long for the charger to report "finished" before calling it a failure. */
     static final long DROP_CONFIRM_MS = 6000;
+    static final long VERIFY_MS = 12000;
     /** DeviceState value meaning the car is full / the session ended normally (DP 101 of the feyree charger). */
     static final String STATE_FINISH = "finish";
     /** Data points that change all the time (voltage, current, power, temperature, energy, session clock): not logged as changes. */
     static final String VOLATILE = ",102,105,109,110,112,120,";
 
     public static volatile boolean running;
+    public static volatile boolean connected;
+    public static volatile String protocol = "";
     public static volatile String lastStatus = "Остановлен";
     public static volatile String lastDps = "";
     public static volatile String lastEvent = "";
+    public static volatile long lastFrameAt = 0;
+
+    // ------------------------------------------------------------------ control commands (queued by the screen / automations)
+
+    static final class Cmd {
+        final String label;
+        final JSONObject dps;
+        Cmd(String label, JSONObject dps) { this.label = label; this.dps = dps; }
+    }
+
+    private static final ConcurrentLinkedQueue<Cmd> cmdQueue = new ConcurrentLinkedQueue<>();
+    private static final HashSet<String> CONTROL_DPS = new HashSet<>();
+    static {
+        // Only data points the charger itself reports on the LAN (verified in its status frames): current setting,
+        // delay/charge timers, RFID requirement and the start/stop operation. DP 14/16/18 exist only in the cloud model.
+        for (String s : new String[]{"114", "115", "116", "117", "118", "119", "123", "124", "126"}) CONTROL_DPS.add(s);
+    }
+
+    /** {dp, min, max} of the "set current" data point that matches the charger's rated maximum, or null if unknown. */
+    static int[] currentSpec() {
+        String max = "Max32A";
+        try {
+            JSONObject d = new JSONObject(lastDps.isEmpty() ? "{}" : lastDps);
+            if (d.has("113")) max = d.getString("113");
+        } catch (Exception ignored) { }
+        switch (max) {
+            case "Max16A": return new int[]{114, 8, 16};
+            case "Max32A": return new int[]{115, 8, 32};
+            case "Max40A": return new int[]{116, 8, 40};
+            case "Max50A": return new int[]{117, 8, 50};
+            case "Max80A": return new int[]{126, 24, 80};
+            default: return null;
+        }
+    }
+
+    /**
+     * Validates and queues a write. Returns an error text for the user, or null when the command was queued.
+     * Every value is range-checked here, and currents are capped by the user's "max current" setting.
+     */
+    static String command(Context c, String label, String dp, Object value) {
+        if (!running || !connected) return "Нет связи с зарядкой — команда не отправлена.";
+        if (!"3.3".equals(protocol)) return "Управление проверено только для протокола 3.3 (сейчас " + protocol + ").";
+        if (!CONTROL_DPS.contains(dp)) return "Недопустимая команда: DP " + dp;
+        try {
+            JSONObject dps = new JSONObject();
+            int[] spec = currentSpec();
+            if (spec != null && dp.equals(String.valueOf(spec[0]))) {
+                int a = ((Number) value).intValue();
+                int cap = (int) Math.min(spec[2], Prefs.num(c, Prefs.MAX_AMPS));
+                if (a < spec[1] || a > cap) return "Ток " + a + " А вне допустимого диапазона " + spec[1] + "–" + cap + " А (предел задан в Настройках).";
+                dps.put(dp, a);
+            } else if (dp.equals("114") || dp.equals("116") || dp.equals("117") || dp.equals("126") || dp.equals("115")) {
+                return "Этот параметр тока не относится к вашей зарядке.";
+            } else if (dp.equals("118") || dp.equals("119")) {
+                int h = ((Number) value).intValue();
+                if (h < 0 || h > 15) return "Часы должны быть от 0 до 15.";
+                dps.put(dp, h);
+            } else if (dp.equals("124")) {
+                String v = String.valueOf(value);
+                if (!v.equals("OpenCharging") && !v.equals("CloseCharging")) return "Недопустимая операция.";
+                dps.put(dp, v);
+            } else if (dp.equals("123")) {
+                dps.put(dp, ((Boolean) value).booleanValue());
+            } else {
+                return "Недопустимая команда.";
+            }
+            cmdQueue.add(new Cmd(label, dps));
+            Log.i(TAG, "CMD queued: " + label + " " + dps);
+            return null;
+        } catch (Exception e) {
+            return "Ошибка команды: " + e.getMessage();
+        }
+    }
+
+    // ------------------------------------------------------------------ state
 
     private Thread worker;
     private PowerManager.WakeLock wakeLock;
     private int alertId = 100;
 
     private final Map<String, Object> dps = new TreeMap<>();
+    private final ArrayList<Object[]> verifying = new ArrayList<>(); // {label, JSONObject dps, Long deadline}
     private boolean wasCharging = false;
     private boolean haveCurrent = false;
     private boolean errorActive = false;
     private int faultBits = 0;
     private long dropAt = 0;
+
+    // session being tracked
+    private long sT0 = 0;
+    private double sMinV, sMaxV, sMaxA, sSumA, sKwh;
+    private int sN;
+
+    // warnings / automations
+    private boolean lowVActive, highVActive, tempActive, pluggedAlerted;
+    private long pluggedSince = 0;
+    private boolean sagActive;
+    private long sagSince = 0, okSince = 0;
+    private int sagRestoreA = 0;
+    private boolean limitDone;
+    private int lastSchedKey = -1;
+    private String lastKeySet = "";
 
     // Bit labels of the charger's "fault" DP (from the device model).
     static final String[] FAULT_LABELS = {
@@ -124,6 +221,8 @@ public class MonitorService extends Service implements Runnable {
         History.flush();
         Sound.stop();
         running = false;
+        connected = false;
+        cmdQueue.clear();
         if (worker != null) worker.interrupt();
         worker = null;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
@@ -155,6 +254,7 @@ public class MonitorService extends Service implements Runnable {
                     version = v;
                     p.edit().putString(Prefs.VERSION, v).apply();
                 }
+                protocol = version;
                 c = new TuyaClient(ip, devId, key, version);
                 c.connect(5000);
                 c.setReadTimeout(1000);
@@ -165,9 +265,19 @@ public class MonitorService extends Service implements Runnable {
                         c.sendQuery();
                         nextQuery = now + POLL_MS;
                     }
+                    Cmd cmd;
+                    while (connected && (cmd = cmdQueue.poll()) != null) {
+                        c.sendControl(cmd.dps.toString());
+                        verifying.add(new Object[]{cmd.label, cmd.dps, Long.valueOf(System.currentTimeMillis() + VERIFY_MS)});
+                        note("🎛 Команда: " + cmd.label);
+                        nextQuery = 0; // read the result back right away
+                    }
                     try {
                         TuyaClient.Frame f = c.readFrame();
+                        if (f.cmd == 7 || f.cmd == 0x12) Log.i(TAG, "FRAME cmd=" + f.cmd + " rc=" + f.retcode + " " + (f.text == null ? "" : f.text));
                         if (f.text != null && f.text.contains("\"dps\"")) {
+                            connected = true;
+                            lastFrameAt = System.currentTimeMillis();
                             handleStatus(f.text);
                             lastOk = System.currentTimeMillis();
                             if (offlineAlerted) {
@@ -181,6 +291,7 @@ public class MonitorService extends Service implements Runnable {
                         throw new java.io.IOException("нет данных больше " + OFFLINE_MS / 1000 + " с");
                 }
             } catch (Exception e) {
+                connected = false;
                 if (!running) break;
                 setStatus("Нет связи: " + e.getMessage());
                 if (!offlineAlerted && System.currentTimeMillis() - lastOk > OFFLINE_MS) {
@@ -191,6 +302,7 @@ public class MonitorService extends Service implements Runnable {
                     offlineAlerted = true;
                     wasCharging = false;
                     dropAt = 0;
+                    cmdQueue.clear();
                 }
                 // The hotspot may have come back on a different subnet: look for the charger again.
                 if (running && System.currentTimeMillis() - lastScan > SCAN_EVERY_MS) {
@@ -211,9 +323,24 @@ public class MonitorService extends Service implements Runnable {
                 }
                 sleep(3000);
             } finally {
+                connected = false;
                 if (c != null) c.close();
             }
         }
+    }
+
+    // ------------------------------------------------------------------ status handling
+
+    private static double dbl(Object o, double def) {
+        if (o == null) return def;
+        try { return Double.parseDouble(String.valueOf(o).trim()); } catch (Exception e) { return def; }
+    }
+
+    private static long ctimeMs(Object o) {
+        try {
+            String[] p = String.valueOf(o).split(":");
+            return (Long.parseLong(p[0]) * 3600 + Long.parseLong(p[1]) * 60 + Long.parseLong(p[2])) * 1000L;
+        } catch (Exception e) { return -1; }
     }
 
     private void handleStatus(String json) throws Exception {
@@ -234,44 +361,53 @@ public class MonitorService extends Service implements Runnable {
             dps.put(k, nv);
         }
         lastDps = new JSONObject(dps).toString();
+        String keySet = dps.keySet().toString();
+        if (!keySet.equals(lastKeySet)) {
+            lastKeySet = keySet;
+            Log.i(TAG, "DPS keys (" + dps.size() + "): " + keySet);
+        }
 
-        SharedPreferences p = Prefs.get(this);
-        String dpCur = p.getString(Prefs.DP_CURRENT, "").trim();
-        double scale = parse(p.getString(Prefs.CURRENT_SCALE, "1"), 1);
-        double thr = parse(p.getString(Prefs.THRESHOLD, "3"), 3);
-        String dpState = p.getString(Prefs.DP_STATE, "").trim();
-        String errVal = p.getString(Prefs.STATE_ERROR, "").trim();
+        String dpCur = Prefs.str(this, Prefs.DP_CURRENT).trim();
+        double scale = Prefs.num(this, Prefs.CURRENT_SCALE);
+        double thr = Prefs.num(this, Prefs.THRESHOLD);
+        String dpState = Prefs.str(this, Prefs.DP_STATE).trim();
+        String errVal = Prefs.str(this, Prefs.STATE_ERROR).trim();
+        String dpV = Prefs.str(this, Prefs.DP_VOLTAGE).trim();
         String stateNow = (!dpState.isEmpty() && dps.containsKey(dpState)) ? String.valueOf(dps.get(dpState)) : "";
 
-        // 5-minute candles of voltage and current for the chart.
-        String dpV = p.getString(Prefs.DP_VOLTAGE, "102").trim();
-        double vNow = (!dpV.isEmpty() && dps.containsKey(dpV)) ? parse(String.valueOf(dps.get(dpV)), 0) / 10.0 : Double.NaN;
-        double aNow = (!dpCur.isEmpty() && dps.containsKey(dpCur)) ? parse(String.valueOf(dps.get(dpCur)), 0) / (scale == 0 ? 1 : scale) : Double.NaN;
-        History.sample(tNow, vNow, aNow);
+        double volts = (!dpV.isEmpty() && dps.containsKey(dpV)) ? dbl(dps.get(dpV), 0) / 10.0 : Double.NaN;
+        double amps = (!dpCur.isEmpty() && dps.containsKey(dpCur)) ? dbl(dps.get(dpCur), 0) / (scale == 0 ? 1 : scale) : Double.NaN;
+        double kwh = dps.containsKey("112") ? dbl(dps.get("112"), 0) / 10.0 : Double.NaN;
+        double tempC = dps.containsKey("110") ? dbl(dps.get("110"), 0) / 10.0 : Double.NaN;
+
+        History.sample(tNow, volts, amps);
 
         StringBuilder st = new StringBuilder();
-        if (!dpCur.isEmpty() && dps.containsKey(dpCur)) {
-            double amps = parse(String.valueOf(dps.get(dpCur)), 0) / (scale == 0 ? 1 : scale);
+        if (!Double.isNaN(amps)) {
             boolean charging = amps >= thr;
-            long now = System.currentTimeMillis();
             if (charging) {
                 dropAt = 0;
+                if (sT0 == 0) startSession(tNow, ctimeMs(dps.get("120")), kwh);
+                trackSession(volts, amps, kwh);
                 if (haveCurrent && !wasCharging) {
                     info(String.format(Locale.US, "🔌 Зарядка началась: %.1f A", amps), "Charge started");
                 }
             } else {
-                if (haveCurrent && wasCharging) dropAt = now; // current just vanished: decide failure vs. normal end shortly
+                if (haveCurrent && wasCharging) dropAt = tNow; // current just vanished: decide failure vs. normal end shortly
                 if (dropAt > 0) {
                     if (STATE_FINISH.equalsIgnoreCase(stateNow)) {
+                        endSession("завершена");
                         info("🔋 Зарядка завершена", "Charge complete");
                         dropAt = 0;
-                    } else if (now - dropAt >= DROP_CONFIRM_MS) {
+                    } else if (tNow - dropAt >= DROP_CONFIRM_MS) {
+                        endSession("прервана");
                         alert("⚡ Ток пропал — машина не заряжается",
                                 String.format(Locale.US, "Ток упал до %.1f A (порог %.1f A), зарядка не сообщила о завершении.", amps, thr),
                                 "Charging stopped. No current.");
                         dropAt = 0;
                     }
                 }
+                limitDone = false;
             }
             wasCharging = charging;
             haveCurrent = true;
@@ -279,27 +415,216 @@ public class MonitorService extends Service implements Runnable {
         } else {
             st.append("Связь есть. Выберите DP тока в настройках.");
         }
-        String dpVolt = p.getString(Prefs.DP_VOLTAGE, "102").trim();
-        if (!dpVolt.isEmpty() && dps.containsKey(dpVolt)) {
-            double volts = parse(String.valueOf(dps.get(dpVolt)), 0) / 10.0;
-            st.append(String.format(Locale.US, " · %.0f В", volts));
-        }
+        if (!Double.isNaN(volts)) st.append(String.format(Locale.US, " · %.0f В", volts));
         if (!stateNow.isEmpty()) {
             st.append(" · статус: ").append(stateNow);
             boolean isErr = !errVal.isEmpty() && errVal.equalsIgnoreCase(stateNow);
             if (isErr && !errorActive) alert("⚠ Ошибка зарядки", "Зарядка сообщает статус: " + stateNow, "Charger error");
             errorActive = isErr;
         }
-        String dpFault = p.getString(Prefs.DP_FAULT, "10").trim();
+        String dpFault = Prefs.str(this, Prefs.DP_FAULT).trim();
         if (!dpFault.isEmpty() && dps.containsKey(dpFault)) {
-            int bits = (int) parse(String.valueOf(dps.get(dpFault)), 0);
+            int bits = (int) dbl(dps.get(dpFault), 0);
             if (bits != 0 && bits != faultBits) {
                 alert("⚠ Неисправность зарядки", "Коды: " + faultNames(bits), "Charger fault");
             }
             faultBits = bits;
             if (bits != 0) st.append(" · НЕИСПРАВНОСТЬ: ").append(faultNames(bits));
         }
+
+        checkWarnings(tNow, volts, tempC, stateNow);
+        runAutomations(tNow, volts, amps, kwh);
+        checkVerification(tNow);
         setStatus(st.toString());
+    }
+
+    // ------------------------------------------------------------------ sessions
+
+    private void startSession(long now, long ctimeMs, double kwh) {
+        sT0 = ctimeMs > 0 ? now - ctimeMs : now;
+        sMinV = 1e9; sMaxV = 0; sMaxA = 0; sSumA = 0; sN = 0; sKwh = Double.isNaN(kwh) ? 0 : kwh;
+        Log.i(TAG, "SESSION start");
+    }
+
+    private void trackSession(double volts, double amps, double kwh) {
+        if (!Double.isNaN(volts) && volts > 50) { sMinV = Math.min(sMinV, volts); sMaxV = Math.max(sMaxV, volts); }
+        if (!Double.isNaN(amps)) { sMaxA = Math.max(sMaxA, amps); sSumA += amps; sN++; }
+        if (!Double.isNaN(kwh)) sKwh = Math.max(sKwh, kwh);
+    }
+
+    private void endSession(String reason) {
+        if (sT0 == 0) return;
+        long now = System.currentTimeMillis();
+        if (now - sT0 >= 60000) {
+            History.Session s = new History.Session();
+            s.t0 = sT0; s.t1 = now; s.kwh = sKwh;
+            s.minV = sMinV > 1e8 ? 0 : sMinV; s.maxV = sMaxV; s.maxA = sMaxA; s.avgA = sN > 0 ? sSumA / sN : 0;
+            s.reason = reason;
+            History.addSession(s);
+            Log.i(TAG, String.format(Locale.US, "SESSION end: %s %.2f kWh", reason, sKwh));
+        }
+        sT0 = 0;
+        sagActive = false;
+        sagSince = okSince = 0;
+        limitDone = false;
+    }
+
+    // ------------------------------------------------------------------ warnings (voltage, temperature, plugged but idle)
+
+    private void checkWarnings(long now, double volts, double tempC, String state) {
+        if (!Double.isNaN(volts) && volts > 50) {
+            double lo = Prefs.num(this, Prefs.LOW_V), hi = Prefs.num(this, Prefs.HIGH_V);
+            if (lo > 0) {
+                if (volts < lo && !lowVActive) {
+                    lowVActive = true;
+                    alert("⚠ Низкое напряжение сети", String.format(Locale.US, "%.0f В (предупреждение ниже %.0f В). Защита зарядки может отключить её.", volts, lo), "Low voltage");
+                } else if (volts > lo + 5) lowVActive = false;
+            }
+            if (hi > 0) {
+                if (volts > hi && !highVActive) {
+                    highVActive = true;
+                    alert("⚠ Высокое напряжение сети", String.format(Locale.US, "%.0f В (предупреждение выше %.0f В).", volts, hi), "High voltage");
+                } else if (volts < hi - 5) highVActive = false;
+            }
+        }
+        double tmax = Prefs.num(this, Prefs.TEMP_MAX);
+        if (tmax > 0 && !Double.isNaN(tempC)) {
+            if (tempC > tmax && !tempActive) {
+                tempActive = true;
+                alert("🌡 Зарядка перегревается", String.format(Locale.US, "%.1f °C (предупреждение выше %.0f °C).", tempC, tmax), "Charger overheating");
+            } else if (tempC < tmax - 5) tempActive = false;
+        }
+        double pm = Prefs.num(this, Prefs.PLUGGED_MIN);
+        boolean idlePlugged = "connect".equals(state) || "wait_charing".equals(state);
+        if (pm > 0 && idlePlugged) {
+            if (pluggedSince == 0) pluggedSince = now;
+            if (!pluggedAlerted && now - pluggedSince >= pm * 60000) {
+                pluggedAlerted = true;
+                alert("🔌 Машина подключена, но не заряжается", String.format(Locale.US, "Уже %.0f мин. Запустите зарядку.", (now - pluggedSince) / 60000.0), "Car connected but not charging");
+            }
+        } else {
+            pluggedSince = 0;
+            pluggedAlerted = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ automations (all off by default)
+
+    private int currentSetpoint() {
+        int[] spec = currentSpec();
+        if (spec == null) return -1;
+        return (int) dbl(dps.get(String.valueOf(spec[0])), -1);
+    }
+
+    private String setCurrent(int amps, String label) {
+        int[] spec = currentSpec();
+        if (spec == null) return "Неизвестный тип зарядки";
+        return command(this, label, String.valueOf(spec[0]), Integer.valueOf(amps));
+    }
+
+    private void runAutomations(long now, double volts, double amps, double kwh) {
+        boolean charging = !Double.isNaN(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
+
+        // 1. grid sag protection: lower the current while the voltage is low, restore it when the grid recovers
+        if (Prefs.flag(this, Prefs.AUTO_SAG) && charging && !Double.isNaN(volts) && volts > 50) {
+            double sagV = Prefs.num(this, Prefs.SAG_V);
+            int sagA = (int) Prefs.num(this, Prefs.SAG_A);
+            if (!sagActive) {
+                if (volts < sagV) {
+                    if (sagSince == 0) sagSince = now;
+                    if (now - sagSince >= 10000) {
+                        int now_a = currentSetpoint();
+                        if (now_a > sagA) {
+                            String err = setCurrent(sagA, "Защита от просадки: ток " + sagA + " А");
+                            if (err == null) {
+                                sagRestoreA = now_a;
+                                sagActive = true;
+                                info(String.format(Locale.US, "🛡 Напряжение %.0f В — ток снижен до %d А", volts, sagA), null);
+                            }
+                        }
+                        sagSince = 0;
+                    }
+                } else sagSince = 0;
+            } else {
+                if (volts > sagV + 8) {
+                    if (okSince == 0) okSince = now;
+                    if (now - okSince >= 60000) {
+                        String err = setCurrent(sagRestoreA, "Сеть восстановилась: ток " + sagRestoreA + " А");
+                        if (err == null) {
+                            sagActive = false;
+                            info("🛡 Напряжение в норме — ток возвращён до " + sagRestoreA + " А", null);
+                        }
+                        okSince = 0;
+                    }
+                } else okSince = 0;
+            }
+        }
+
+        // 2. stop at an energy limit or at the estimated target battery percentage
+        if (charging && !limitDone && !Double.isNaN(kwh)) {
+            double lim = Prefs.num(this, Prefs.AUTO_KWH);
+            boolean hit = lim > 0 && kwh >= lim;
+            String why = String.format(Locale.US, "лимит %.1f кВт·ч", lim);
+            if (!hit && Prefs.flag(this, Prefs.AUTO_PCT)) {
+                double est = estimatePercent(this, kwh);
+                double target = Prefs.num(this, Prefs.TARGET_PCT);
+                if (est >= target) { hit = true; why = String.format(Locale.US, "цель %.0f %% (оценка %.0f %%)", target, est); }
+            }
+            if (hit) {
+                limitDone = true;
+                String err = command(this, "Остановка: " + why, "124", "CloseCharging");
+                info("🔋 Достигнуто: " + why + (err == null ? " — останавливаю зарядку" : " — не удалось остановить: " + err), null);
+            }
+        }
+
+        // 3. daily schedule: start / stop at fixed times
+        if (Prefs.flag(this, Prefs.SCHED_ON)) {
+            Calendar cal = Calendar.getInstance();
+            int key = cal.get(Calendar.DAY_OF_YEAR) * 1440 + cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+            String hhmm = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+            if (key != lastSchedKey) {
+                if (hhmm.equals(Prefs.str(this, Prefs.SCHED_START).trim())) {
+                    lastSchedKey = key;
+                    String err = command(this, "Расписание: запуск зарядки", "124", "OpenCharging");
+                    info("⏰ Расписание: запуск зарядки" + (err == null ? "" : " — " + err), null);
+                } else if (hhmm.equals(Prefs.str(this, Prefs.SCHED_STOP).trim())) {
+                    lastSchedKey = key;
+                    String err = command(this, "Расписание: остановка зарядки", "124", "CloseCharging");
+                    info("⏰ Расписание: остановка зарядки" + (err == null ? "" : " — " + err), null);
+                }
+            }
+        }
+    }
+
+    /** Estimated battery % from the energy the charger delivered: start % + kWh * efficiency / capacity. */
+    static double estimatePercent(Context c, double kwhDelivered) {
+        double cap = Prefs.num(c, Prefs.CAR_KWH);
+        if (cap <= 0) return Double.NaN;
+        return Prefs.num(c, Prefs.START_PCT) + kwhDelivered * (Prefs.num(c, Prefs.EFF) / 100.0) / cap * 100.0;
+    }
+
+    // ------------------------------------------------------------------ command verification
+
+    private void checkVerification(long now) {
+        for (Iterator<Object[]> it = verifying.iterator(); it.hasNext(); ) {
+            Object[] v = it.next();
+            JSONObject want = (JSONObject) v[1];
+            boolean all = true;
+            Iterator<String> ks = want.keys();
+            while (ks.hasNext()) {
+                String k = ks.next();
+                Object have = dps.get(k);
+                String w = String.valueOf(want.opt(k));
+                if (have == null || !String.valueOf(have).equals(w)) all = false;
+            }
+            if (all) {
+                note("✅ Выполнено: " + v[0]);
+                it.remove();
+            } else if (now > ((Long) v[2]).longValue()) {
+                it.remove();
+                note("⚠ Не подтверждено зарядкой: " + v[0]);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ notifications
@@ -344,7 +669,14 @@ public class MonitorService extends Service implements Runnable {
         getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification(s));
     }
 
-    /** A problem: loud notification, then either the spoken phrase (once) or the looping melody. */
+    /** Journal-only entry (commands and their results): no notification, no sound. */
+    private void note(String title) {
+        Log.i(TAG, "NOTE " + title);
+        lastEvent = time() + "  " + title;
+        History.event(System.currentTimeMillis(), "cmd", title, "", new JSONObject(dps).toString());
+    }
+
+    /** A problem: loud notification, then either the spoken phrase (once) or the looping melody; also to Telegram if set up. */
     private void alert(String title, String text, String phrase) {
         Log.w(TAG, "ALERT " + title + " | " + text);
         lastEvent = time() + "  " + title;
@@ -365,9 +697,10 @@ public class MonitorService extends Service implements Runnable {
         getSystemService(NotificationManager.class).notify(alertId++, n);
         if (Prefs.melodyMode(this)) Sound.melody(this, true);
         else Sound.speak(this, phrase);
+        Telegram.send(this, title + "\n" + text);
     }
 
-    /** A normal event: quiet notification; spoken in voice mode only (phrase == null means never spoken). */
+    /** A normal event: quiet notification; spoken in voice mode only (phrase == null means never spoken or forwarded). */
     private void info(String title, String phrase) {
         Log.i(TAG, "EVENT " + title);
         lastEvent = time() + "  " + title;
@@ -379,17 +712,16 @@ public class MonitorService extends Service implements Runnable {
                 .setContentIntent(openApp())
                 .build();
         getSystemService(NotificationManager.class).notify(alertId++, n);
-        if (phrase != null && !Prefs.melodyMode(this)) Sound.speak(this, phrase);
+        if (phrase != null) {
+            if (!Prefs.melodyMode(this)) Sound.speak(this, phrase);
+            Telegram.send(this, title);
+        }
     }
 
     // ------------------------------------------------------------------ utils
 
     private static String time() {
         return new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-    }
-
-    private static double parse(String s, double def) {
-        try { return Double.parseDouble(s.trim()); } catch (Exception e) { return def; }
     }
 
     private static void sleep(long ms) {

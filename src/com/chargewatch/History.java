@@ -31,7 +31,7 @@ final class History {
 
     static final long BUCKET = 5 * 60 * 1000L;
     private static final long KEEP_MS = 8L * 24 * 3600 * 1000;
-    private static final int MAX_EVENTS = 200, MAX_CHANGES = 400, MAX_RAW = 60, MAX_RECENT = 90;
+    private static final int MAX_EVENTS = 200, MAX_CHANGES = 400, MAX_RAW = 60, MAX_RECENT = 300, CTX_POINTS = 90;
 
     /** One 5-minute candle: open/high/low/close for voltage (V) and current (A). */
     static final class Candle {
@@ -55,6 +55,14 @@ final class History {
         String dp, from, to;
     }
 
+    /** One charging session (plug-in to finish or interruption). */
+    static final class Session {
+        long t0, t1;
+        double kwh, minV, maxV, maxA, avgA;
+        String reason = "";
+        boolean demo;
+    }
+
     static final class Raw {
         long t;
         String json;
@@ -64,6 +72,7 @@ final class History {
     private static final TreeMap<Long, Candle> candles = new TreeMap<>();
     private static final ArrayList<Event> events = new ArrayList<>();
     private static final ArrayList<Change> changes = new ArrayList<>();
+    private static final ArrayList<Session> sessions = new ArrayList<>();
     private static final ArrayDeque<Raw> raws = new ArrayDeque<>();
     private static final ArrayDeque<double[]> recent = new ArrayDeque<>();
     private static Candle cur;
@@ -103,6 +112,16 @@ final class History {
                     events.add(e);
                 } catch (Exception ignored) { }
             }
+            for (String line : readLines("sessions.jsonl")) {
+                try {
+                    JSONObject o = new JSONObject(line);
+                    Session s = new Session();
+                    s.t0 = o.getLong("t0"); s.t1 = o.getLong("t1"); s.kwh = o.getDouble("kwh");
+                    s.minV = o.optDouble("minV", 0); s.maxV = o.optDouble("maxV", 0);
+                    s.maxA = o.optDouble("maxA", 0); s.avgA = o.optDouble("avgA", 0); s.reason = o.optString("reason");
+                    sessions.add(s);
+                } catch (Exception ignored) { }
+            }
             for (String line : readLines("changes.tsv")) {
                 String[] f = line.split("\t", -1);
                 if (f.length < 4) continue;
@@ -124,8 +143,9 @@ final class History {
 
     static void clearAll() {
         synchronized (L) {
-            candles.clear(); events.clear(); changes.clear(); raws.clear(); recent.clear(); cur = null;
+            candles.clear(); events.clear(); changes.clear(); sessions.clear(); raws.clear(); recent.clear(); cur = null;
             if (dir != null) {
+                new File(dir, "sessions.jsonl").delete();
                 new File(dir, "candles.csv").delete();
                 new File(dir, "events.jsonl").delete();
                 new File(dir, "changes.tsv").delete();
@@ -162,6 +182,27 @@ final class History {
         }
     }
 
+    static void addSession(Session s) {
+        synchronized (L) {
+            sessions.add(s);
+            try {
+                JSONObject o = new JSONObject();
+                o.put("t0", s.t0); o.put("t1", s.t1); o.put("kwh", s.kwh); o.put("minV", s.minV);
+                o.put("maxV", s.maxV); o.put("maxA", s.maxA); o.put("avgA", s.avgA); o.put("reason", s.reason);
+                appendLine("sessions.jsonl", o.toString());
+            } catch (Exception ignored) { }
+        }
+    }
+
+    static List<Session> sessions() {
+        synchronized (L) { return new ArrayList<>(sessions); }
+    }
+
+    /** Last second-by-second readings [t, volts, amps] (about the last 5 minutes). */
+    static List<double[]> recentSamples() {
+        synchronized (L) { return new ArrayList<>(recent); }
+    }
+
     static void raw(long t, String json) {
         synchronized (L) {
             Raw r = new Raw();
@@ -188,7 +229,10 @@ final class History {
             Event e = new Event();
             e.t = t; e.kind = kind; e.title = title; e.text = text; e.snap = snapJson;
             JSONArray ctx = new JSONArray();
+            int skip = Math.max(0, recent.size() - CTX_POINTS);
+            int idx = 0;
             for (double[] r : recent) {
+                if (idx++ < skip) continue;
                 JSONArray p = new JSONArray();
                 try { p.put((long) r[0]); p.put(r[1]); p.put(r[2]); } catch (Exception ignored) { }
                 ctx.put(p);
@@ -249,6 +293,21 @@ final class History {
                 k.ao = k.ac = on ? 18.8f : 0f; k.ah = on ? 19.4f : 0f; k.al = on ? 18.2f : 0f;
                 k.n = 300;
                 candles.put(t, k);
+            }
+            // synthetic sessions (memory only) for the statistics screen
+            java.util.Random rs = new java.util.Random(11);
+            for (int i = 13; i >= 0; i--) {
+                if (rs.nextInt(5) == 0) continue;
+                Session s = new Session();
+                s.demo = true;
+                s.t1 = now - i * 24L * 3600 * 1000 - rs.nextInt(6 * 3600 * 1000);
+                double hours = 1 + rs.nextDouble() * 6;
+                s.t0 = s.t1 - (long) (hours * 3600 * 1000);
+                s.avgA = 17 + rs.nextDouble() * 2; s.maxA = s.avgA + 0.6;
+                s.kwh = hours * s.avgA * 0.215;
+                s.minV = 198 + rs.nextInt(15); s.maxV = 224 + rs.nextInt(8);
+                s.reason = rs.nextInt(6) == 0 ? "прервана" : "завершена";
+                sessions.add(s);
             }
             // two synthetic events with data snapshots, to inspect the event screen
             try {

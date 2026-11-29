@@ -21,8 +21,8 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Minimal Tuya local-LAN client (protocol 3.3 / 3.4 / 3.5), read-only:
- * it only queries and listens for DP status. It never sends control commands.
+ * Minimal Tuya local-LAN client (protocol 3.3 / 3.4 / 3.5). Reads status for all versions;
+ * writing data points (sendControl) is implemented for protocol 3.3 only.
  * Pure Java so the same class runs on Android and on a desktop JVM for testing.
  */
 public class TuyaClient implements Closeable {
@@ -31,7 +31,7 @@ public class TuyaClient implements Closeable {
     static final int PREFIX_55AA = 0x000055AA, SUFFIX_55AA = 0x0000AA55;
     static final int PREFIX_6699 = 0x00006699, SUFFIX_6699 = 0x00009966;
     static final int SESS_START = 3, SESS_RESP = 4, SESS_FINISH = 5;
-    static final int STATUS = 8, HEART_BEAT = 9, DP_QUERY = 0x0a, DP_QUERY_NEW = 0x10;
+    static final int CONTROL = 7, STATUS = 8, HEART_BEAT = 9, DP_QUERY = 0x0a, DP_QUERY_NEW = 0x10, UPDATEDPS = 0x12;
 
     public static class Frame {
         public int cmd;
@@ -88,6 +88,28 @@ public class TuyaClient implements Closeable {
         }
     }
 
+    /** True when this client can write data points (verified only for protocol 3.3). */
+    public boolean canControl() { return "3.3".equals(version); }
+
+    /**
+     * Writes data points, e.g. {"115":18}. Only protocol 3.3 is implemented; the caller is responsible
+     * for validating the values (ranges, caps) before sending anything to the charger.
+     */
+    public void sendControl(String dpsJson) throws IOException {
+        if (!canControl()) throw new IOException("control is implemented for protocol 3.3 only");
+        long t = System.currentTimeMillis() / 1000;
+        String json = "{\"devId\":\"" + devId + "\",\"uid\":\"" + devId + "\",\"t\":\"" + t + "\",\"dps\":" + dpsJson + "}";
+        send(CONTROL, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Asks the device to report the given data points (some firmware ignores this). Reply arrives as status frames. */
+    public void sendUpdateDps(int[] ids) throws IOException {
+        StringBuilder sb = new StringBuilder("{\"dpId\":[");
+        for (int i = 0; i < ids.length; i++) sb.append(i == 0 ? "" : ",").append(ids[i]);
+        sb.append("]}");
+        send(UPDATEDPS, sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
     public void sendHeartbeat() throws IOException {
         String json = "{\"gwId\":\"" + devId + "\",\"devId\":\"" + devId + "\"}";
         send(HEART_BEAT, json.getBytes(StandardCharsets.UTF_8));
@@ -141,6 +163,12 @@ public class TuyaClient implements Closeable {
             frame = b.array();
         } else {
             byte[] payload = ecb(Cipher.ENCRYPT_MODE, key, plain, true);
+            if (cmd == CONTROL && "3.3".equals(version)) {
+                // Protocol 3.3 control frames carry a plain "3.3" + 12 zero bytes header in front of the encrypted payload.
+                byte[] hdr = new byte[15];
+                hdr[0] = '3'; hdr[1] = '.'; hdr[2] = '3';
+                payload = concat(hdr, payload);
+            }
             boolean v34 = "3.4".equals(version);
             int tail = v34 ? 32 : 4;
             ByteBuffer h = ByteBuffer.allocate(16 + payload.length);
