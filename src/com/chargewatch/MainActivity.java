@@ -132,6 +132,9 @@ public class MainActivity extends Activity {
             dpsView.setText(MonitorService.lastDps.replace(",\"", ",\n\""));
             toggle.setText(MonitorService.running ? "■  ВЫКЛЮЧИТЬ мониторинг" : "▶  ВКЛЮЧИТЬ мониторинг");
             silence.setVisibility(MonitorService.alarmPlaying ? View.VISIBLE : View.GONE);
+            // The service may have found the charger on a new IP: keep the field in sync unless being edited.
+            String savedIp = Prefs.get(MainActivity.this).getString(Prefs.IP, "");
+            if (!ip.hasFocus() && !savedIp.equals(ip.getText().toString())) ip.setText(savedIp);
             h.postDelayed(this, 1000);
         }
     };

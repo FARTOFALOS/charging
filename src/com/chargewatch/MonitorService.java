@@ -41,6 +41,7 @@ public class MonitorService extends Service implements Runnable {
     static final String CH_STATUS = "status";
     static final String CH_ALERT = "alert_v4";
     static final long ALARM_MAX_MS = 120000;
+    static final long SCAN_EVERY_MS = 30000;
 
     // ------------------------------------------------------------------ alarm sound (loops until silenced, max 2 min)
 
@@ -179,6 +180,7 @@ public class MonitorService extends Service implements Runnable {
         String version = p.getString(Prefs.VERSION, "auto").trim();
 
         long lastOk = System.currentTimeMillis();
+        long lastScan = 0;
         boolean offlineAlerted = false;
 
         while (running) {
@@ -226,6 +228,23 @@ public class MonitorService extends Service implements Runnable {
                                     + " с. Возможно, пропал свет или выключена раздача Wi‑Fi.");
                     offlineAlerted = true;
                     wasCharging = false;
+                }
+                // The hotspot may have come back on a different subnet: look for the charger again.
+                if (running && System.currentTimeMillis() - lastScan > SCAN_EVERY_MS) {
+                    lastScan = System.currentTimeMillis();
+                    setStatus("Ищу зарядку в сети…");
+                    String hit = Discovery.find(devId, key, version);
+                    if (hit != null) {
+                        String[] parts = hit.split("\\|");
+                        if (!parts[0].equals(ip)) {
+                            ip = parts[0];
+                            p.edit().putString(Prefs.IP, ip).apply();
+                            info("Зарядка найдена: " + ip);
+                        }
+                        version = parts[1];
+                        p.edit().putString(Prefs.VERSION, version).apply();
+                        continue;
+                    }
                 }
                 sleep(3000);
             } finally {
