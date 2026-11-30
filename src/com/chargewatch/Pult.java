@@ -95,7 +95,7 @@ final class Pult {
             float W = getWidth(), gap = 18 * d, usable = W - 2 * gap;
             float[] frac = {0.344f, 0.294f, 0.239f};
             float sum = frac[0] + frac[1] + frac[2], x = 0;
-            float top = 0, instTop = 66 * d, instBottom = getHeight() - 2 * d;
+            float top = 0, instTop = 66 * d, instBottom = getHeight() - 10 * d;
             for (int i = 0; i < 3; i++) {
                 float cw = usable * frac[i] / sum;
                 colLeft[i] = x; colRight[i] = x + cw;
@@ -259,14 +259,14 @@ final class Pult {
                 for (History.Candle k : candles) if (k.t <= to && Double.isFinite(k.setAmpsLast)) lastSet = k.setAmpsLast;
                 for (double[] r : recent) {
                     if (r[0] < from || r[0] > to) continue;
-                    double a = r[2], v = r[1];
+                    double a = r[2], v = r[1] < 50 ? Double.NaN : r[1];
                     pts.add(new double[]{r[0], a, v, Double.isFinite(a) && Double.isFinite(v) ? a * v / 1000 : Double.NaN, lastSet});
                 }
             } else {
                 for (History.Candle k : candles) {
                     if (k.t + History.BUCKET < from || k.t > to) continue;
                     double a = k.hasA ? (k.al < 0.6 * k.ac ? k.al : k.ac) : Double.NaN;
-                    double v = k.hasV ? (k.vc - k.vl > 6 ? k.vl : k.vc) : Double.NaN;
+                    double v = !k.hasV ? Double.NaN : k.vl >= 50 && k.vc - k.vl > 6 ? k.vl : k.vc >= 50 ? k.vc : k.vh >= 50 ? k.vh : Double.NaN;
                     double kwv = Double.isFinite(k.kwMin) && Double.isFinite(k.kwLast) && k.kwMin < 0.6 * k.kwLast ? k.kwMin : k.kwLast;
                     if (!Double.isFinite(kwv) && Double.isFinite(a) && Double.isFinite(v)) kwv = a * v / 1000;
                     pts.add(new double[]{k.t + History.BUCKET / 2.0, a, v, kwv, k.setAmpsLast});
@@ -346,7 +346,8 @@ final class Pult {
                 p.setColor(alpha(0xFFFFFFFF, maj ? .6f : .3f)); c.drawLine(x1, y, x1 + (maj ? 6 : 3) * d, y, p);
                 if (maj) { p.setColor(alpha(0xFFFFFFFF, .05f)); c.drawLine(x0, y, x1, y, p); c.drawText(trim(v), x1 + 9 * d, y + 3.5f * d, t); }
             }
-            // gaps
+            // gaps (labels stacked so neighbours never overlap)
+            float[] rowEnd = {-1e9f, -1e9f, -1e9f};
             for (long[] g : gaps) {
                 float a = xOf(Math.max(g[0], from), x0, x1), b = Math.max(a + 3 * d, xOf(Math.min(g[1], to), x0, x1));
                 int gc = g[2] == 1 ? 0xFFA0AABE : ROSE;
@@ -358,7 +359,9 @@ final class Pult {
                 if (b - a > 2) {
                     t.setColor(0xFFFF9DB4); t.setTextAlign(Paint.Align.CENTER); t.setFakeBoldText(true);
                     String label = (g[2] == 1 ? "наблюдение выкл. " : "нет связи ") + durText(g[1] - g[0]);
-                    c.drawText(label, Math.max(x0 + 50 * d, Math.min(x1 - 50 * d, (a + b) / 2)), y1 - 8 * d, t);
+                    float cxl = Math.max(x0 + 70 * d, Math.min(x1 - 70 * d, (a + b) / 2)), half = t.measureText(label) / 2;
+                    int row = 0; while (row < 3 && cxl - half < rowEnd[row] + 6 * d) row++;
+                    if (row < 3) { rowEnd[row] = cxl + half; c.drawText(label, cxl, y0 + (36 + row * 14) * d, t); }
                     t.setFakeBoldText(false); t.setTextAlign(Paint.Align.LEFT); t.setColor(0xFFC3CAD6);
                 }
             }
@@ -587,7 +590,8 @@ final class Pult {
                 }
                 if (tops[i] != null && !tops[i].isEmpty()) {
                     t.setTextSize(9.5f * d); t.setFakeBoldText(true); t.setColor(on ? TEXT : 0xFFA2ACBC);
-                    c.drawText(tops[i], cx, bottom - hn - hd - 5 * d, t); t.setFakeBoldText(false);
+                    float half = t.measureText(tops[i]) / 2, lx = Math.max(half, Math.min(W - half, cx));
+                    c.drawText(tops[i], lx, bottom - hn - hd - 5 * d, t); t.setFakeBoldText(false);
                 }
                 if (labels[i] != null && !labels[i].isEmpty()) { t.setTextSize(9 * d); t.setColor(on ? TEXT : 0xFF8792A4); c.drawText(labels[i], cx, getHeight() - 4 * d, t); }
             }

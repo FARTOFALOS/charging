@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
         TextView title = tv(isPreview() ? "Зарядка · демо" : "Зарядка", 20, TXT, true);
         title.setLetterSpacing(-.025f);
         brand.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(brand);
+        if (isPreview()) root.addView(brand);
 
         FrameLayout content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -522,6 +522,7 @@ public class MainActivity extends Activity {
         labels.addView(homeSetpoint);
         row.addView(labels, lp(dp(84), -2, 0, 0, 4, 0));
         Button minus = pill("−", CARD2, TXT);
+        minus.setMinWidth(0); minus.setMinimumWidth(0); minus.setPadding(0, 0, 0, 0);
         minus.setContentDescription("Уменьшить ток на 1 А");
         minus.setOnClickListener(v -> nudgeCurrent(-1));
         row.addView(minus, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -531,6 +532,7 @@ public class MainActivity extends Activity {
         homeCurrentSlider.setThumbTintList(ColorStateList.valueOf(0xFFFFF6E6));
         row.addView(homeCurrentSlider, new LinearLayout.LayoutParams(0, dp(44), 1));
         Button plus = pill("+", CARD2, TXT);
+        plus.setMinWidth(0); plus.setMinimumWidth(0); plus.setPadding(0, 0, 0, 0);
         plus.setContentDescription("Увеличить ток на 1 А");
         plus.setOnClickListener(v -> nudgeCurrent(1));
         row.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -845,6 +847,11 @@ public class MainActivity extends Activity {
 
     private static String hhmmss(long t) { return new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(t)); }
     private static String hhmm(long t) { return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(t)); }
+    private static String times(int n) {
+        int a = n % 100, b = n % 10;
+        return n + (a >= 11 && a <= 14 ? " раз" : b >= 2 && b <= 4 ? " раза" : " раз");
+    }
+
     private static String hoursMin(long ms) {
         long m = Math.round(ms / 60000.0);
         return m < 60 ? m + " мин" : m / 60 + " ч " + String.format(Locale.US, "%02d", m % 60) + " мин";
@@ -870,6 +877,7 @@ public class MainActivity extends Activity {
         View.OnClickListener[] ta = new View.OnClickListener[6];
         for (int i = 0; i < 6; i++) { final int k = i; ta[i] = v -> { bigTfSel = k; bigCursorAt = -1; bigCustomRow.setVisibility(k == 5 ? View.VISIBLE : View.GONE); styleBigChips(); bigAt = 0; refreshChartTop(); }; }
         bigTf = chipRow(c, tfNames, 32, ta);
+        for (TextView x : bigTf) x.setTextSize(11);
         bigCustomRow = hbox();
         bigCustomRow.setGravity(Gravity.CENTER_VERTICAL);
         bigCustomRow.addView(tv("Последние", 12, MUTED, true));
@@ -1014,13 +1022,15 @@ public class MainActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(tv("История", 20, TXT, true), new LinearLayout.LayoutParams(0, -2, 1));
         Button prev = pill("‹", CARD2, TXT);
+        prev.setMinWidth(0); prev.setMinimumWidth(0); prev.setPadding(0, 0, 0, 0);
         prev.setContentDescription("Предыдущий день");
         prev.setOnClickListener(v -> { logOffset++; logSel = -1; logAt = 0; refreshLog(); });
         head.addView(prev, new LinearLayout.LayoutParams(dp(44), dp(40)));
         logDate = tv("", 13, TXT, true);
         logDate.setGravity(Gravity.CENTER);
-        head.addView(logDate, lp(dp(110), -2, 4, 0, 4, 0));
+        head.addView(logDate, lp(dp(84), -2, 4, 0, 4, 0));
         Button next = pill("›", CARD2, TXT);
+        next.setMinWidth(0); next.setMinimumWidth(0); next.setPadding(0, 0, 0, 0);
         next.setContentDescription("Следующий день");
         next.setOnClickListener(v -> { if (logOffset > 0) { logOffset--; logSel = -1; logAt = 0; refreshLog(); } });
         head.addView(next, new LinearLayout.LayoutParams(dp(44), dp(40)));
@@ -1050,6 +1060,7 @@ public class MainActivity extends Activity {
         View.OnClickListener[] fa = new View.OnClickListener[5];
         for (int i = 0; i < 5; i++) { final int k = i; fa[i] = v -> { logFilter = k; logAt = 0; refreshLog(); }; }
         logFilterChips = chipRow(evCard, fn, 32, fa);
+        for (TextView fc : logFilterChips) fc.setTextSize(11);
         logList = vbox();
         evCard.addView(logList);
     }
@@ -1106,17 +1117,22 @@ public class MainActivity extends Activity {
             }
         }
         List<History.Event> dayEvents = new ArrayList<>();
-        int dropEvents = 0; long firstDrop = -1;
+        int dropEvents = 0, openLinks = 0; long firstDrop = -1;
         for (History.Event e : History.events()) {
             if (e.t < dayFrom || e.t >= dayTo) continue;
             dayEvents.add(e);
+            if ("alert".equals(e.kind) && e.title.startsWith("Станция не отвечает")) {
+                boolean closed = false;
+                for (long[] g : linkGaps) if (e.t >= g[0] - 5000 && e.t <= g[1] + 5000) closed = true;
+                if (!closed) { openLinks++; linkGaps.add(new long[]{e.t - 20000, e.t}); }
+            }
             if ("alert".equals(e.kind) && e.title.startsWith("Ток упал")) { dropEvents++; if (firstDrop < 0) firstDrop = e.t; }
         }
         logChargeV.setText(chargeMs > 0 ? hoursMin(chargeMs) : "—");
         logChargeS.setText(charge.isEmpty() ? "зарядки не было" : "с " + hhmm(charge.get(0)[0]));
-        logLinkV.setText(linkGaps.isEmpty() ? "ни разу" : linkGaps.size() + " раз · " + Pult.durText(linkMs));
-        logLinkS.setText(linkGaps.isEmpty() ? "" : linkCharging > 0 ? "при зарядке " + Pult.durText(linkCharging) : "не во время зарядки");
-        logDropV.setText(dropEvents == 0 ? "ни разу" : dropEvents + " раз");
+        logLinkV.setText(linkGaps.isEmpty() ? "ни разу" : times(linkGaps.size()) + (linkMs > 0 ? " · " + Pult.durText(linkMs) : ""));
+        logLinkS.setText(openLinks > 0 ? openLinks + " без записанного окончания" : linkGaps.isEmpty() ? "" : linkCharging > 0 ? "при зарядке " + Pult.durText(linkCharging) : "не во время зарядки");
+        logDropV.setText(dropEvents == 0 ? "ни разу" : times(dropEvents));
         logDropS.setText(firstDrop < 0 ? "" : "первый в " + hhmm(firstDrop));
         logObsV.setText(obsMs == 0 ? "—" : Pult.durText(obsMs));
         logObsS.setText(obsGaps.isEmpty() ? "" : "с " + hhmm(obsGaps.get(0)[0]));
@@ -1194,10 +1210,10 @@ public class MainActivity extends Activity {
         LinearLayout cols = hbox();
         LinearLayout n = vbox(), d = vbox();
         n.addView(tv("Ночь", 12, 0xFFC3B9FF, true));
-        mnNightH = tv("—", 26, TXT, false); n.addView(mnNightH);
+        mnNightH = tv("—", 21, TXT, false); n.addView(mnNightH);
         mnNightS = tv("", 11, MUTED, false); n.addView(mnNightS);
         d.addView(tv("День", 12, 0xFFFFD08A, true));
-        mnDayH = tv("—", 26, TXT, false); d.addView(mnDayH);
+        mnDayH = tv("—", 21, TXT, false); d.addView(mnDayH);
         mnDayS = tv("", 11, MUTED, false); d.addView(mnDayS);
         cols.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
         cols.addView(d, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1736,9 +1752,11 @@ public class MainActivity extends Activity {
     }
 
     private TextView chip(String text) {
-        TextView c = tv(text, 13, MUTED, true);
+        TextView c = tv(text, 12, MUTED, true);
         c.setGravity(Gravity.CENTER);
-        c.setPadding(dp(8), dp(10), dp(8), dp(10));
+        c.setSingleLine(true);
+        c.setPadding(dp(3), 0, dp(3), 0);
+        c.setMinHeight(dp(30));
         c.setBackground(round(CARD, 18));
         return c;
     }
