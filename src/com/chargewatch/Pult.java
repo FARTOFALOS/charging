@@ -235,14 +235,13 @@ final class Pult {
         private float downX, downY;
         private int gesture;                       // 0 none, 1 crosshair, 2 scale zoom, 3 vertical pan
         private long lastScaleTap;
-        private boolean live;
-        private float wavePhase;
-        private long waveFrame;
+        private final android.graphics.BlurMaskFilter glow;
         private final SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US), hms = new SimpleDateFormat("HH:mm:ss", Locale.US);
 
         TrendChart(Context c) {
             super(c);
             d = c.getResources().getDisplayMetrics().density;
+            glow = new android.graphics.BlurMaskFilter(3 * d, android.graphics.BlurMaskFilter.Blur.NORMAL);
             setClickable(true);
         }
 
@@ -255,8 +254,6 @@ final class Pult {
         }
         int metric() { return metric; }
         void setHeightDp(int h) { heightDp = h; requestLayout(); }
-        /** While live, the fill under the line moves as a slow wave. */
-        void setLive(boolean on) { if (live != on) { live = on; invalidate(); } }
         void setLimits(double maxA, double lowV, double highV) { this.maxA = maxA > 0 ? maxA : 32; this.lowV = lowV > 0 ? lowV : 207; this.highV = highV > 0 ? highV : 245; }
 
         /** Rebuilds the series for [from, to] from minute candles, refined by recent raw samples when the window is short. */
@@ -438,7 +435,7 @@ final class Pult {
             if (pen) closeArea(lastX, startX, y1);
             drawWaveFill(c, col, x0, x1, y0, y1);
             p.setStyle(Paint.Style.STROKE); p.setStrokeJoin(Paint.Join.ROUND);
-            p.setColor(alpha(col, .25f)); p.setStrokeWidth(5 * d); c.drawPath(line, p);
+            p.setColor(alpha(col, .28f)); p.setStrokeWidth(6 * d); p.setMaskFilter(glow); c.drawPath(line, p); p.setMaskFilter(null);
             p.setColor(col); p.setStrokeWidth(2 * d); c.drawPath(line, p);
             // setpoint step line
             if (metric == I) {
@@ -498,36 +495,15 @@ final class Pult {
             }
         }
 
-        /** Fill under the line: a level gradient crossed by horizontal sine threads that drift while live. */
+        /** Fill under the line as in the Pult design: line colour at .34 right under the line, fading to nothing at the bottom. */
         private void drawWaveFill(Canvas c, int col, float x0, float x1, float y0, float y1) {
-            long nowNs = System.nanoTime();
-            float dt = waveFrame == 0 ? 0 : Math.min(0.1f, (nowNs - waveFrame) / 1e9f);
-            waveFrame = nowNs;
-            float period = 28 * d;
-            if (live) wavePhase = (wavePhase + dt * period / 3.2f) % period;
             RectF bounds = new RectF(); area.computeBounds(bounds, false);
             float gTop = Math.max(y0, bounds.top), gBot = Math.max(gTop + 1, y1);
-            c.save();
-            c.clipPath(area);
             p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(0, gTop, 0, gBot, alpha(col, .34f), alpha(col, .05f), Shader.TileMode.CLAMP));
-            c.drawRect(x0, y0, x1, y1, p);
-            p.setShader(new LinearGradient(0, gTop, 0, gBot, alpha(col, .9f), alpha(col, .12f), Shader.TileMode.CLAMP));
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1 * d);
-            float amp = 2.2f * d, rowStep = 6 * d;
-            int row = 0;
-            for (float yy = y1; yy >= y0 - amp; yy -= rowStep, row++) {
-                Path w = new Path();
-                float shift = (row % 2 == 0 ? wavePhase : -wavePhase) + row * 4 * d;
-                for (float xx = x0; xx <= x1 + 2 * d; xx += 2 * d) {
-                    float wy = yy + amp * (float) Math.sin(2 * Math.PI * (xx + shift) / period);
-                    if (xx == x0) w.moveTo(xx, wy); else w.lineTo(xx, wy);
-                }
-                c.drawPath(w, p);
-            }
+            p.setColor(0xFFFFFFFF);  // shader is modulated by the paint alpha left over from the grid
+            p.setShader(new LinearGradient(0, gTop, 0, gBot, alpha(col, .34f), alpha(col, 0f), Shader.TileMode.CLAMP));
+            c.drawPath(area, p);
             p.setShader(null);
-            c.restore();
-            if (live && isShown()) postInvalidateDelayed(33);
         }
 
         private void closeArea(float lastX, float startX, float y1) { area.lineTo(lastX, y1); area.lineTo(startX, y1); area.close(); }

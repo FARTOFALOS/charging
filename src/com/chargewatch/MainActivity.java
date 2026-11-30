@@ -768,7 +768,6 @@ public class MainActivity extends Activity {
         nowPanel.update(hasReading ? amps : Double.NaN, set, capA > 0 ? capA : 32, hasReading ? volts : Double.NaN,
                 lowV, highV, hasReading ? kw : Double.NaN, fresh, lost,
                 lost ? "НЕТ СВЯЗИ · " + age / 1000 + " с" : "", threshold);
-        trend.setLive(fresh && !lost);
         refreshTrend();
 
         CommandResult command = MonitorService.lastCommand;
