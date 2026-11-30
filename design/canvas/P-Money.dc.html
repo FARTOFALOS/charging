@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Деньги</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Tektur:wght@400;500;600;700&family=Martian+Mono:wght@200;300;400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#030405}
+a{color:#29E3FF}a:hover{color:#8EF1FF}
+.mm{font-family:'Martian Mono',monospace;font-variant-numeric:tabular-nums}
+.lb{font-family:Tektur,sans-serif;font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:#7F8B94;font-weight:500}
+.pn{background:#090C0F;border:1px solid #161B21;border-radius:6px}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:5px;padding:9px 0 6px;text-decoration:none;color:#7F8B94;font-family:Tektur,sans-serif;font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#030405;color:#EAF2F2;font-family:Tektur,sans-serif;display:flex;flex-direction:column;gap:8px;overflow:hidden">
+
+<header style="padding:16px 16px 0;display:flex;justify-content:space-between;align-items:center">
+  <span style="font-size:13px;font-weight:700;letter-spacing:.32em">ДЕНЬГИ</span>
+  <div style="display:flex;gap:4px">
+    <sc-for list="{{periods}}" as="p" hint-placeholder-count="2">
+      <button type="button" onClick="{{p.pick}}" style="height:30px;padding:0 12px;border-radius:4px;border:1px solid {{p.bd}};background:{{p.bg}};color:{{p.fg}};font:600 11px Tektur,sans-serif;letter-spacing:.12em;cursor:pointer">{{p.label}}</button>
+    </sc-for>
+  </div>
+</header>
+
+<section class="pn" style="margin:4px 16px 0;padding:12px 14px;display:flex;flex-direction:column;gap:4px">
+  <span class="lb">{{range}}</span>
+  <div style="display:flex;align-items:baseline;gap:10px">
+    <span class="mm" style="font-size:44px;font-weight:200;letter-spacing:-.03em">{{total}}</span><span style="font-size:15px;color:#9AA6AF">грн</span>
+    <span class="mm" style="margin-left:auto;font-size:15px;color:#29E3FF">{{kwh}} <span style="font-size:10px;color:#9AA6AF">кВт·ч</span></span>
+  </div>
+  <span class="mm" style="font-size:10px;color:#7F8B94">{{sub}}</span>
+</section>
+
+<section class="pn" style="margin:0 16px;padding:12px 10px 8px">
+  <div style="display:flex;align-items:flex-end;gap:{{gap}}px;height:190px;border-bottom:1px solid #1A2129">
+    <sc-for list="{{bars}}" as="b" hint-placeholder-count="7">
+      <button type="button" onClick="{{b.pick}}" aria-label="{{b.aria}}" style="flex:1;min-width:0;height:190px;padding:0;border:0;background:{{b.sel}};display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:3px;cursor:pointer">
+        <span class="mm" style="font-size:{{b.fs}}px;color:{{b.vc}};white-space:nowrap">{{b.val}}</span>
+        <span style="display:block;width:100%;height:{{b.hd}}px;background:{{b.dc}};box-shadow:{{b.glow}}"></span>
+        <span style="display:block;width:100%;height:{{b.hn}}px;background:{{b.nc}};margin-top:-3px"></span>
+      </button>
+    </sc-for>
+  </div>
+  <div style="display:flex;gap:{{gap}}px;margin-top:5px">
+    <sc-for list="{{bars}}" as="b" hint-placeholder-count="7"><span class="mm" style="flex:1;min-width:0;text-align:center;font-size:9px;color:{{b.lc}}">{{b.lbl}}</span></sc-for>
+  </div>
+  <div class="mm" style="display:flex;gap:14px;font-size:9px;color:#7F8B94;margin-top:8px"><span><span style="display:inline-block;width:8px;height:8px;background:#29E3FF;margin-right:5px"></span>день</span><span><span style="display:inline-block;width:8px;height:8px;background:#3C5BFF;margin-right:5px"></span>ночь</span></div>
+</section>
+
+<section class="pn" style="margin:0 16px;overflow:hidden">
+  <div style="padding:12px 14px 8px;display:flex;justify-content:space-between;align-items:baseline">
+    <span class="lb">{{dayT}}</span>
+    <span class="mm" style="font-size:13px">{{dayS}}</span>
+  </div>
+  <sc-for list="{{sess}}" as="s" hint-placeholder-count="2">
+    <div style="display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 14px;border-top:1px solid #12171C">
+      <span style="width:8px;height:8px;background:{{s.c}};box-shadow:{{s.g}}"></span>
+      <span style="display:flex;flex-direction:column;gap:2px"><span class="mm" style="font-size:12px">{{s.t}}</span><span style="font-size:11px;color:{{s.nc}}">{{s.note}}</span></span>
+      <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="mm" style="font-size:13px">{{s.uah}} грн</span><span class="mm" style="font-size:10px;color:#7F8B94">{{s.kwh}} кВт·ч</span></span>
+    </div>
+  </sc-for>
+  <sc-if value="{{empty}}" hint-placeholder-val="{{ false }}"><div style="padding:12px 14px;border-top:1px solid #12171C;font-size:12px;color:#7F8B94">Без зарядки</div></sc-if>
+</section>
+
+<nav class="nav" style="margin-top:auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 8px 12px;border-top:1px solid #12171C">
+  <a href="Main.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z" stroke-linejoin="round"></path></svg>Пульт</a>
+  <a href="P-Charts.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 17l5-6 4 3 5-8 4 5"></path></svg>Графики</a>
+  <a href="P-Money.dc.html" style="color:#29E3FF;border-top:2px solid #29E3FF;margin-top:-1px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 20V11M10 20V6M15 20v-6M20 20V9"></path></svg>Деньги</a>
+  <a href="#"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"></path></svg>Журнал</a>
+  <a href="P-Raw.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"></circle><circle cx="12" cy="12" r="1.7"></circle><circle cx="19" cy="12" r="1.7"></circle></svg>Ещё</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { per: 'w', sel: 29 }; }
+  renderVals() {
+    const { per, sel } = this.state;
+    const N = [0, 9.6, 0, 0, 12.1, 0, 0, 8.4, 0, 0, 11.2, 0, 0, 0, 9.8, 0, 0, 10.5, 0, 0, 7.9, 0, 0, 11.6, 0, 0, 0, 31.9, 0, 0];
+    const D = [3.2, 0, 0, 4.1, 0, 0, 2.6, 0, 0, 5.3, 0, 0, 0, 3.4, 0, 0, 0, 0, 4.4, 0, 0, 2.5, 0, 0, 0, 3.1, 0, 0, 0, 10.4];
+    const uah = i => N[i] * 2.16 + D[i] * 4.32;
+    const from = per === 'w' ? 23 : 0, idx = Array.from({ length: 30 - from }, (_, k) => from + k);
+    const max = Math.max.apply(null, idx.map(uah)), H = 160, wk = per === 'w';
+    const dows = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+    const bars = idx.map(i => {
+      const u = uah(i), on = i === sel, hn = Math.round(H * N[i] * 2.16 / max), hd = Math.round(H * D[i] * 4.32 / max);
+      return {
+        hn, hd: u > 0 ? hd : 3, dc: u > 0 ? (on ? '#29E3FF' : '#1D7F92') : '#161C22', nc: on ? '#3C5BFF' : '#2A3A9A',
+        glow: on && u > 0 ? '0 0 14px rgba(41,227,255,.5)' : 'none',
+        val: (wk || on) && u > 0 ? u.toFixed(wk ? 2 : 0) : '', fs: wk ? 10 : 9, vc: on ? '#FFFFFF' : '#9AA6AF',
+        sel: on ? 'rgba(41,227,255,.06)' : 'transparent',
+        lbl: wk ? (i + 1) + ' ' + dows[i % 7] : ((i + 1) % 5 === 0 || i === 0 ? String(i + 1) : ''), lc: on ? '#EAF2F2' : '#5E6A73',
+        aria: (i + 1) + ' ноября: ' + u.toFixed(2) + ' грн',
+        pick: () => this.setState({ sel: i })
+      };
+    });
+    const tot = idx.reduce((s, i) => s + uah(i), 0), kwh = idx.reduce((s, i) => s + N[i] + D[i], 0);
+    const cnt = idx.filter(i => N[i] + D[i] > 0).length;
+    const sess = [];
+    const hm = m => { m = Math.round(m) % 1440; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+    const endOf = (startMin, k) => hm(startMin + k / 6.1 * 60);
+    if (N[sel] > 0) sess.push({ t: '23:05 → ' + endOf(23 * 60 + 5, N[sel]), note: 'ночь · завершена', nc: '#7F8B94', uah: (N[sel] * 2.16).toFixed(2), kwh: N[sel].toFixed(1), c: '#3C5BFF', g: 'none' });
+    if (D[sel] > 0) {
+      const live = sel === 29, brk = sel === 25;
+      sess.push({ t: live ? '20:00 → сейчас' : (brk ? '19:10 → 19:58' : '18:30 → ' + endOf(18 * 60 + 30, D[sel])), note: live ? 'идёт · день' : brk ? 'прервана · нет связи 3 мин' : 'день · завершена', nc: live ? '#5CFF9D' : brk ? '#FFC247' : '#7F8B94', uah: (D[sel] * 4.32).toFixed(2), kwh: D[sel].toFixed(1), c: live ? '#5CFF9D' : brk ? '#FFC247' : '#29E3FF', g: live ? '0 0 8px #5CFF9D' : 'none' });
+    }
+    const periods = [['w', 'НЕДЕЛЯ'], ['m', 'МЕСЯЦ']].map(q => ({ label: q[1], pick: () => this.setState({ per: q[0], sel: 29 }), bg: per === q[0] ? '#0E1A20' : 'transparent', fg: per === q[0] ? '#EAF2F2' : '#7F8B94', bd: per === q[0] ? '#29E3FF' : '#1A2129' }));
+    return {
+      periods, bars, sess, empty: sess.length === 0, gap: wk ? 8 : 2,
+      range: wk ? '24 – 30 ноября' : 'Ноябрь 2026',
+      total: tot.toFixed(2), kwh: kwh.toFixed(1),
+      sub: cnt + ' дн. с зарядкой · средняя цена ' + (tot / kwh).toFixed(2) + ' грн/кВт·ч',
+      dayT: (sel + 1) + ' ноября', dayS: uah(sel) > 0 ? uah(sel).toFixed(2) + ' грн · ' + (N[sel] + D[sel]).toFixed(1) + ' кВт·ч' : '—'
+    };
+  }
+}
+</script>
+</body>
+</html>

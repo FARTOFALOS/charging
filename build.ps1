@@ -1,4 +1,5 @@
 # Builds ChargeWatch.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
+param([switch]$Preview)
 $ErrorActionPreference = 'Continue'
 $B   = 'C:\Users\Admin\android-build'
 $env:JAVA_HOME = (Get-ChildItem "$B\jdk" -Directory | Select-Object -First 1).FullName
@@ -8,33 +9,50 @@ $BT  = "$SDK\build-tools\34.0.0"
 $AJ  = "$SDK\platforms\android-34\android.jar"
 $P   = $PSScriptRoot
 $O   = "$P\build"
+$W   = Join-Path $O ('apk-' + [guid]::NewGuid().ToString('N'))
 
-if (Test-Path "$O\apk") { Remove-Item -Recurse -Force "$O\apk" }
-New-Item -ItemType Directory -Force "$O\apk\classes", "$O\apk\dex" | Out-Null
+New-Item -ItemType Directory -Force "$W\classes", "$W\dex" | Out-Null
 
-# 1. manifest + (no) resources
-& "$BT\aapt2.exe" link --manifest "$P\AndroidManifest.xml" -I $AJ -o "$O\apk\base.apk"
+# 1. manifest + resources (launcher icon)
+$manifest = Join-Path $P 'AndroidManifest.xml'
+$outputApk = Join-Path $O 'ChargeWatch.apk'
+if ($Preview) {
+    $xml = Get-Content -LiteralPath $manifest -Raw -Encoding utf8
+    $xml = $xml.Replace('package="com.chargewatch"', 'package="com.chargewatch.preview"')
+    $xml = $xml.Replace('android:name=".MainActivity"', 'android:name="com.chargewatch.MainActivity"')
+    $xml = $xml.Replace('android:name=".MonitorService"', 'android:name="com.chargewatch.MonitorService"')
+    $xml = $xml.Replace('android:allowBackup="false"', 'android:allowBackup="false" android:debuggable="true"')
+    $xml = $xml.Replace('android:label="Tesla Cat"', 'android:label="Tesla Cat · Preview"')
+    $xml = $xml.Replace('<uses-permission android:name="android.permission.INTERNET" />', '')
+    $manifest = Join-Path $W 'AndroidManifest.xml'
+    Set-Content -LiteralPath $manifest -Value $xml -Encoding utf8
+    $outputApk = Join-Path $O 'ChargeWatch-preview.apk'
+}
+& "$BT\aapt2.exe" compile --dir "$P\res" -o "$W\res.zip"
+if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
+& "$BT\aapt2.exe" link --manifest $manifest -I $AJ -o "$W\base.apk" "$W\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 failed' }
 
 # 2. compile Java
 $src = Get-ChildItem "$P\src" -Recurse -Filter *.java | ForEach-Object FullName
-& javac -nowarn -encoding UTF-8 -source 8 -target 8 -bootclasspath $AJ -d "$O\apk\classes" @src 2>&1 |
+& javac -nowarn -encoding UTF-8 --release 8 -classpath $AJ -d "$W\classes" @src 2>&1 |
     Where-Object { $_ -notmatch 'warning: \[options\]|^1 warning|^\d+ warnings' }
 if ($LASTEXITCODE) { throw 'javac failed' }
 
 # 3. dex
-$classes = Get-ChildItem "$O\apk\classes" -Recurse -Filter *.class | ForEach-Object FullName
-& "$BT\d8.bat" --release --min-api 26 --lib $AJ --output "$O\apk\dex" @classes
+& jar --create --file "$W\classes.jar" -C "$W\classes" .
+if ($LASTEXITCODE) { throw 'jar failed' }
+& "$BT\d8.bat" --release --min-api 26 --lib $AJ --output "$W\dex" "$W\classes.jar"
 if ($LASTEXITCODE) { throw 'd8 failed' }
 
 # 4. add classes.dex to the APK
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::Open("$O\apk\base.apk", 'Update')
-[System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$O\apk\dex\classes.dex", 'classes.dex') | Out-Null
+$zip = [System.IO.Compression.ZipFile]::Open("$W\base.apk", 'Update')
+[System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$W\dex\classes.dex", 'classes.dex') | Out-Null
 $zip.Dispose()
 
 # 5. align + sign (debug key, created once)
-& "$BT\zipalign.exe" -p -f 4 "$O\apk\base.apk" "$O\apk\aligned.apk"
+& "$BT\zipalign.exe" -p -f 4 "$W\base.apk" "$W\aligned.apk"
 if ($LASTEXITCODE) { throw 'zipalign failed' }
 $ks = "$B\debug.keystore"
 if (-not (Test-Path $ks)) {
@@ -42,6 +60,6 @@ if (-not (Test-Path $ks)) {
         -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=ChargeWatch Debug' | Out-Null
 }
 & "$BT\apksigner.bat" sign --ks $ks --ks-pass pass:android --key-pass pass:android `
-    --out "$O\ChargeWatch.apk" "$O\apk\aligned.apk"
+    --out $outputApk "$W\aligned.apk"
 if ($LASTEXITCODE) { throw 'apksigner failed' }
-"BUILT: $O\ChargeWatch.apk"
+"BUILT: $outputApk"

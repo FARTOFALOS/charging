@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tesla Cat: a green cat head with a lightning bolt for a nose. 108x108 adaptive-icon grid, art inside the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- soft halo -->
+    <path android:fillColor="#1A3DFFA0"
+        android:pathData="M54,22 A34,34 0 1,1 53.99,22 Z" />
+    <!-- head with ears -->
+    <path android:fillColor="#35F29A"
+        android:pathData="M31,47 L35,27 L47,38 Q54,35.5 61,38 L73,27 L77,47 Q81,61 75,70 Q66,81 54,81 Q42,81 33,70 Q27,61 31,47 Z" />
+    <!-- inner ears -->
+    <path android:fillColor="#0B2A1C" android:pathData="M37,33 L44,39.5 L38.5,42 Z" />
+    <path android:fillColor="#0B2A1C" android:pathData="M71,33 L64,39.5 L69.5,42 Z" />
+    <!-- eyes -->
+    <path android:fillColor="#07140F" android:pathData="M37,55 Q42,49.5 47,55 Q42,58.5 37,55 Z" />
+    <path android:fillColor="#07140F" android:pathData="M61,55 Q66,49.5 71,55 Q66,58.5 61,55 Z" />
+    <!-- lightning bolt -->
+    <path android:fillColor="#07140F"
+        android:pathData="M56.5,52 L49,64 L54,64 L51.5,75 L60,61.5 L55,61.5 L58,52 Z" />
+</vector>

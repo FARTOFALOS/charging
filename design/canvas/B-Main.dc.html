@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Маршрут — Сессия</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0A0B0D}
+a{color:#C6F432}a:hover{color:#DDFF7A}
+.mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#9A9EA6;font-weight:500}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;text-decoration:none;color:#9A9EA6;font-size:11px;font-weight:500}
+.sq{width:44px;height:44px;border-radius:12px;border:1px solid #2A2E34;background:#16181C;color:#ECEDEF;font:500 20px Onest,sans-serif;cursor:pointer}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#0A0B0D;color:#ECEDEF;font-family:Onest,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden">
+
+<header style="padding:20px 20px 0;display:flex;justify-content:space-between;align-items:flex-start">
+  <div style="display:flex;flex-direction:column;gap:2px">
+    <h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Заряжается</h1>
+    <span style="font-size:13px;color:#9A9EA6">Model S P85 · с 20:00</span>
+  </div>
+  <span style="display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;border:1px solid #2A2E34;font-size:12px;color:#C9CCD1"><span style="width:7px;height:7px;border-radius:50%;background:#C6F432;box-shadow:0 0 8px #C6F432"></span>на связи · 1 с</span>
+</header>
+
+<div style="display:flex;justify-content:center;margin-top:6px">
+<svg width="358" height="192" viewBox="0 0 358 192" role="img" aria-label="Спидометр тока и мощности">
+  <path d="{{dim}}" stroke="#202328" stroke-width="5" stroke-linecap="round" fill="none"></path>
+  <path d="{{lit}}" stroke="#C6F432" stroke-width="5" stroke-linecap="round" fill="none"></path>
+  <path d="{{spMark}}" stroke="#ECEDEF" stroke-width="3" stroke-linecap="round" fill="none"></path>
+  <path d="{{capMark}}" stroke="#FF7A59" stroke-width="3" stroke-linecap="round" fill="none"></path>
+  <text x="22" y="188" fill="#7D828B" font-size="10" font-family="JetBrains Mono">0</text>
+  <text x="336" y="188" fill="#FF7A59" font-size="10" font-family="JetBrains Mono" text-anchor="end">32 А</text>
+  <text x="179" y="112" fill="#ECEDEF" font-size="58" font-weight="500" text-anchor="middle" font-family="JetBrains Mono">{{pw}}</text>
+  <text x="179" y="138" fill="#9A9EA6" font-size="13" text-anchor="middle" font-family="Onest">кВт · {{ia}} А из {{sp}} А</text>
+  <text x="179" y="178" fill="#7D828B" font-size="11" text-anchor="middle" font-family="Onest" letter-spacing="1">СЕТЬ 214 В · 41 °C</text>
+</svg>
+</div>
+
+<section style="margin:8px 16px 0;padding:14px 16px 12px;background:#131518;border:1px solid #23262B;border-radius:20px;display:flex;flex-direction:column;gap:10px">
+  <div style="display:flex;justify-content:space-between;align-items:baseline">
+    <span class="lbl">Маршрут сессии</span>
+    <span style="font-size:12px;color:#9A9EA6">заряд — оценка</span>
+  </div>
+  <div style="position:relative;height:44px">
+    <div style="position:absolute;left:0;right:0;top:18px;height:8px;border-radius:4px;display:flex;overflow:hidden">
+      <div style="width:{{dayW}}%;background:#2C3317"></div>
+      <div style="flex:1;background:#2A2550"></div>
+    </div>
+    <div style="position:absolute;left:0;top:18px;height:8px;width:{{nowW}}%;border-radius:4px;background:linear-gradient(90deg,#8FB81E,#C6F432)"></div>
+    <div style="position:absolute;left:{{dayW}}%;top:0;transform:translateX(-50%);font-size:10px;color:#B7AEFF" class="mono">23:00</div>
+    <div style="position:absolute;left:{{nowW}}%;top:13px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:#0A0B0D;border:3px solid #C6F432;box-sizing:border-box;box-shadow:0 0 12px #C6F43299"></div>
+    <div style="position:absolute;right:0;top:14px;width:16px;height:16px;border-radius:4px;background:#ECEDEF;transform:rotate(45deg)"></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));font-size:12px;color:#9A9EA6">
+    <span><span class="mono" style="color:#ECEDEF;font-size:14px">20:00</span><br>34 %</span>
+    <span style="text-align:center"><span class="mono" style="color:#C6F432;font-size:14px">сейчас</span><br>≈46 %</span>
+    <span style="text-align:right"><span class="mono" style="color:#ECEDEF;font-size:14px">≈{{eta}}</span><br>цель 80 %</span>
+  </div>
+</section>
+
+<section style="margin:10px 16px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+  <div style="padding:10px 12px;background:#131518;border:1px solid #23262B;border-radius:16px;display:flex;flex-direction:column;gap:3px"><span class="lbl">Осталось</span><span class="mono" style="font-size:16px">{{left}}</span></div>
+  <div style="padding:10px 12px;background:#131518;border:1px solid #23262B;border-radius:16px;display:flex;flex-direction:column;gap:3px"><span class="lbl">Энергия</span><span class="mono" style="font-size:16px">29.1 <span style="font-size:11px;color:#9A9EA6">кВт·ч</span></span></div>
+  <div style="padding:10px 12px;background:#131518;border:1px solid #23262B;border-radius:16px;display:flex;flex-direction:column;gap:3px"><span class="lbl">До цели</span><span class="mono" style="font-size:16px">≈{{cost}} <span style="font-size:11px;color:#9A9EA6">грн</span></span></div>
+</section>
+
+<section style="margin:10px 16px 0;padding:12px 14px;border-radius:18px;background:#16142A;border:1px solid #2F2A5C;display:flex;align-items:center;gap:12px">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B7AEFF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"></path></svg>
+  <span style="flex:1;font-size:13px;line-height:1.35;color:#D6D2FF">Пауза до 23:00 сэкономит <span class="mono" style="color:#FFFFFF">≈{{save}} грн</span>, готово ≈{{etaPause}}</span>
+  <button type="button" style="height:36px;padding:0 12px;border-radius:12px;border:0;background:#9B8CFF;color:#120F2A;font:600 13px Onest,sans-serif;cursor:pointer">План</button>
+</section>
+
+<section style="margin:10px 16px 0;padding:10px;background:#131518;border:1px solid #23262B;border-radius:20px;display:flex;align-items:center;gap:8px">
+  <button type="button" class="sq" onClick="{{dec}}" aria-label="Уменьшить ток">−</button>
+  <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:1px">
+    <span class="mono" style="font-size:20px">{{sp}} А</span>
+    <span style="font-size:11px;color:#9A9EA6">{{spNote}}</span>
+  </div>
+  <button type="button" class="sq" onClick="{{inc}}" aria-label="Увеличить ток">+</button>
+  <button type="button" style="height:44px;padding:0 16px;border-radius:12px;border:1px solid #C6F432;background:#C6F432;color:#151A04;font:600 14px Onest,sans-serif;display:flex;align-items:center;gap:6px;cursor:pointer"><svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><rect x="1" y="1" width="3.5" height="12" rx="1" fill="#151A04"></rect><rect x="7.5" y="1" width="3.5" height="12" rx="1" fill="#151A04"></rect></svg>Пауза</button>
+</section>
+
+<nav class="nav" style="margin-top:auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:8px 12px 16px;border-top:1px solid #1A1C20">
+  <a href="B-Main.dc.html" style="color:#C6F432"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 17a9 9 0 0 1 18 0"></path><path d="M12 17l4-5"></path></svg>Сессия</a>
+  <a href="B-Feed.dc.html"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 4v16"></path><circle cx="6" cy="7" r="2"></circle><circle cx="6" cy="17" r="2"></circle><path d="M11 7h9M11 17h9"></path></svg>Лента</a>
+  <a href="#"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"></path></svg>Энергия</a>
+  <a href="#"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="6" y="3" width="10" height="18" rx="2"></rect><path d="M16 9h2a2 2 0 0 1 2 2v5"></path><path d="M9 8h4"></path></svg>Станция</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { sp: 30 }; }
+  renderVals() {
+    const sp = this.state.sp, cx = 179, cy = 180, MAX = 32;
+    const ia = Math.max(0, sp - 1.4);
+    const V = 214, P = V * ia / 1000;
+    const pt = (r, a) => { const t = a * Math.PI / 180; return [cx + r * Math.cos(t), cy + r * Math.sin(t)]; };
+    const seg = (r1, r2, a) => { const p = pt(r1, a), q = pt(r2, a); return 'M' + p[0].toFixed(1) + ' ' + p[1].toFixed(1) + ' L' + q[0].toFixed(1) + ' ' + q[1].toFixed(1) + ' '; };
+    let lit = '', dim = '';
+    for (let i = 0; i < 48; i++) {
+      const v = (i + 0.5) / 48 * MAX, a = 180 + 180 * (i + 0.5) / 48;
+      const s = seg(134, 156, a);
+      if (v <= ia) lit += s; else dim += s;
+    }
+    const spA = 180 + 180 * sp / MAX;
+    const rem = 29.1, dur = rem / P;
+    const fmt = h => { const tot = Math.round((21 + 40 / 60 + h) * 60) % 1440; return String(Math.floor(tot / 60)).padStart(2, '0') + ':' + String(tot % 60).padStart(2, '0'); };
+    const dayH = 4 / 3, dayK = Math.min(rem, P * dayH), nightK = rem - dayK;
+    const cost = dayK * 4.32 + nightK * 2.16;
+    const total = 5 / 3 + dur;
+    const hm = h => Math.floor(h) + ' ч ' + String(Math.round((h % 1) * 60)).padStart(2, '0') + ' м';
+    return {
+      sp, ia: ia.toFixed(1), pw: P.toFixed(2), lit, dim,
+      spMark: seg(160, 172, spA), capMark: seg(160, 172, 359.4),
+      eta: fmt(dur), left: hm(dur), cost: cost.toFixed(0),
+      save: (dayK * (4.32 - 2.16)).toFixed(0), etaPause: fmt(dayH + dur),
+      dayW: Math.min(100, 3 / total * 100).toFixed(1), nowW: (5 / 3 / total * 100).toFixed(1),
+      spNote: sp === 30 ? 'на станции' : 'было 30 А · ждёт подтверждения',
+      dec: () => this.setState({ sp: Math.max(6, sp - 1) }),
+      inc: () => this.setState({ sp: Math.min(32, sp + 1) })
+    };
+  }
+}
+</script>
+</body>
+</html>

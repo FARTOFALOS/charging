@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Кокпит — Сессия</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#06080C}
+a{color:#3DD6FF}a:hover{color:#8BE6FF}
+.mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#8A97A8;font-weight:500}
+.cell{padding:10px 12px;display:flex;flex-direction:column;gap:3px}
+.ev{display:flex;gap:12px;align-items:flex-start;padding:10px 14px;border-top:1px solid #161E29}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#06080C;color:#E8EEF6;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden">
+
+<header style="padding:16px 16px 0;display:flex;flex-direction:column;gap:10px">
+  <a href="A-History.dc.html" style="align-self:flex-start;display:flex;align-items:center;gap:6px;height:36px;padding:0 12px 0 8px;border-radius:12px;background:#0E131B;border:1px solid #1C2430;text-decoration:none;color:#B9C4D2;font-size:13px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>История</a>
+  <div style="display:flex;justify-content:space-between;align-items:flex-end;padding:0 4px">
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <h1 style="margin:0;font-family:Unbounded,sans-serif;font-size:20px;font-weight:600">Сессия 30.11</h1>
+      <span style="font-size:13px;color:#8A97A8">20:00 → сейчас · 1 ч 42 мин · дневной тариф</span>
+    </div>
+    <span style="display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:#0F2219;color:#3EE08F;font-size:12px;font-weight:600"><span style="width:6px;height:6px;border-radius:50%;background:#3EE08F"></span>идёт</span>
+  </div>
+</header>
+
+<section style="margin:14px 16px 0;padding:12px 12px 8px;background:#0E131B;border:1px solid #1C2430;border-radius:18px;display:flex;flex-direction:column;gap:8px">
+  <div role="tablist" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:3px;background:#0A0E14;border-radius:12px">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="3">
+      <button type="button" role="tab" onClick="{{t.pick}}" style="height:32px;border:0;border-radius:9px;background:{{t.bg}};color:{{t.fg}};font:600 12px Inter,sans-serif;cursor:pointer">{{t.label}}</button>
+    </sc-for>
+  </div>
+  <div style="display:flex;justify-content:space-between;align-items:baseline;padding:0 4px">
+    <span class="mono" style="font-size:22px;color:{{col}}">{{now}}</span>
+    <span style="font-size:12px;color:#8A97A8">{{stat}}</span>
+  </div>
+  <svg width="342" height="168" viewBox="0 0 342 168" role="img" aria-label="График сессии по минутам">
+    <defs><linearGradient id="fa" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{{col}}" stop-opacity=".28"></stop><stop offset="1" stop-color="{{col}}" stop-opacity="0"></stop></linearGradient></defs>
+    <path d="M30 14H334M30 56H334M30 98H334M30 140H334" stroke="#161E29" stroke-width="1"></path>
+    <text x="24" y="18" fill="#6E7D90" font-size="9" text-anchor="end" font-family="JetBrains Mono">{{yTop}}</text>
+    <text x="24" y="102" fill="#6E7D90" font-size="9" text-anchor="end" font-family="JetBrains Mono">{{yMid}}</text>
+    <text x="24" y="144" fill="#6E7D90" font-size="9" text-anchor="end" font-family="JetBrains Mono">{{yBot}}</text>
+    <path d="{{area}}" fill="url(#fa)"></path>
+    <path d="{{sp}}" stroke="#FFB547" stroke-width="1.4" stroke-dasharray="4 4" fill="none" opacity="{{spOp}}"></path>
+    <path d="{{line}}" stroke="{{col}}" stroke-width="2" fill="none" stroke-linejoin="round"></path>
+    <line x1="{{pinX}}" y1="14" x2="{{pinX}}" y2="140" stroke="#FF6B6B" stroke-width="1" stroke-dasharray="2 3" opacity=".7"></line>
+    <circle cx="{{pinX}}" cy="{{pinY}}" r="5" fill="#06080C" stroke="#FF6B6B" stroke-width="2"></circle>
+    <text x="{{pinLx}}" y="28" fill="#FF8A8A" font-size="10" font-family="Inter" font-weight="600">{{pinLabel}}</text>
+    <text x="30" y="160" fill="#6E7D90" font-size="9" font-family="JetBrains Mono">20:00</text>
+    <text x="119" y="160" fill="#6E7D90" font-size="9" font-family="JetBrains Mono">20:30</text>
+    <text x="208" y="160" fill="#6E7D90" font-size="9" font-family="JetBrains Mono">21:00</text>
+    <text x="297" y="160" fill="#6E7D90" font-size="9" font-family="JetBrains Mono">21:30</text>
+  </svg>
+</section>
+
+<section style="margin:12px 16px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#0E131B;border:1px solid #1C2430;border-radius:18px">
+  <div class="cell"><span class="lbl">Энергия</span><span class="mono" style="font-size:16px">10.4 <span style="font-size:11px;color:#8A97A8">кВт·ч</span></span></div>
+  <div class="cell" style="border-left:1px solid #1C2430"><span class="lbl">Стоимость</span><span class="mono" style="font-size:16px">44.93 <span style="font-size:11px;color:#8A97A8">грн</span></span></div>
+  <div class="cell" style="border-left:1px solid #1C2430"><span class="lbl">Ср. мощн.</span><span class="mono" style="font-size:16px">6.1 <span style="font-size:11px;color:#8A97A8">кВт</span></span></div>
+  <div class="cell" style="border-top:1px solid #1C2430"><span class="lbl">Мин. сеть</span><span class="mono" style="font-size:16px;color:#FFB547">{{vmin}} <span style="font-size:11px;color:#8A97A8">В</span></span></div>
+  <div class="cell" style="border-left:1px solid #1C2430;border-top:1px solid #1C2430"><span class="lbl">Темп.</span><span class="mono" style="font-size:16px">41 <span style="font-size:11px;color:#8A97A8">°C</span></span></div>
+  <div class="cell" style="border-left:1px solid #1C2430;border-top:1px solid #1C2430"><span class="lbl">Перерывы</span><span class="mono" style="font-size:16px;color:#FF8A8A">1</span></div>
+</section>
+
+<section style="margin:12px 16px 16px;background:#0E131B;border:1px solid #1C2430;border-radius:18px;overflow:hidden">
+  <div style="padding:12px 14px 6px" class="lbl">Хронология сессии</div>
+  <div class="ev"><span class="mono" style="width:40px;font-size:12px;color:#8A97A8;padding-top:1px">21:15</span><span style="width:8px;height:8px;margin-top:5px;transform:rotate(45deg);background:#FFB547"></span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px">Уставка 28 → 30 А</span><span style="font-size:12px;color:#8A97A8">вручную · принято станцией за 2 с</span></span></div>
+  <div class="ev"><span class="mono" style="width:40px;font-size:12px;color:#8A97A8;padding-top:1px">21:02</span><span style="width:8px;height:8px;margin-top:5px;border-radius:50%;background:#FFB547"></span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px">Просадка сети до {{vmin}} В</span><span style="font-size:12px;color:#8A97A8">ток не менялся · сценарий не сработал</span></span></div>
+  <div class="ev"><span class="mono" style="width:40px;font-size:12px;color:#8A97A8;padding-top:1px">20:47</span><span style="width:8px;height:8px;margin-top:5px;border-radius:50%;background:#FF6B6B;box-shadow:0 0 8px #FF6B6B"></span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px">Ток упал 27.6 → 2.1 А</span><span style="font-size:12px;color:#8A97A8">подтверждено через 6 с · связь была · восстановлен за 75 с</span></span></div>
+  <div class="ev"><span class="mono" style="width:40px;font-size:12px;color:#8A97A8;padding-top:1px">20:00</span><span style="width:8px;height:8px;margin-top:5px;border-radius:50%;background:#3EE08F"></span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px">Старт · заряд при подключении 34 %</span><span style="font-size:12px;color:#8A97A8">вручную · уставка 28 А</span></span></div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { m: 'I' }; }
+  renderVals() {
+    const m = this.state.m, N = 103;
+    const I = [], V = [], P = [], SP = [];
+    for (let t = 0; t < N; t++) {
+      let i = t < 1 ? 0 : t < 2 ? 14 : (t < 75 ? 27.6 : 28.6) + 0.35 * Math.sin(t * 0.7) + 0.2 * Math.sin(t * 2.3);
+      if (t === 47) i = 2.1; if (t === 48) i = 9.4;
+      const v = 218 + 2 * Math.sin(t * 0.3) + 1.2 * Math.sin(t * 1.7) - 28 * Math.exp(-Math.pow((t - 62) / 4, 2));
+      I.push(i); V.push(v); P.push(i * v / 1000); SP.push(t < 75 ? 28 : 30);
+    }
+    const cfg = {
+      I: { d: I, lo: 0, hi: 32, col: '#3DD6FF', unit: ' А', top: '32', mid: '8', bot: '0', pin: 47, pl: 'ток ↓ 2.1 А' },
+      V: { d: V, lo: 180, hi: 240, col: '#7CF5C4', unit: ' В', top: '240', mid: '195', bot: '180', pin: 62, pl: 'сеть ↓' },
+      P: { d: P, lo: 0, hi: 8, col: '#A98BFF', unit: ' кВт', top: '8', mid: '2', bot: '0', pin: 47, pl: 'мощн. ↓' }
+    }[m];
+    const x = t => 30 + 304 * t / (N - 1);
+    const y = v => 140 - 126 * (v - cfg.lo) / (cfg.hi - cfg.lo);
+    let line = '';
+    cfg.d.forEach((v, t) => { line += (t ? 'L' : 'M') + x(t).toFixed(1) + ' ' + y(v).toFixed(1) + ' '; });
+    const area = line + 'L334 140 L30 140 Z';
+    let sp = 'M30 ' + y(28).toFixed(1) + ' L' + x(75).toFixed(1) + ' ' + y(28).toFixed(1) + ' L' + x(75).toFixed(1) + ' ' + y(30).toFixed(1) + ' L334 ' + y(30).toFixed(1);
+    const vals = cfg.d, last = vals[N - 1];
+    const mn = Math.min.apply(null, vals.slice(2)), mx = Math.max.apply(null, vals);
+    const vmin = Math.min.apply(null, V).toFixed(1);
+    const dec = m === 'P' ? 2 : 1;
+    const px = x(cfg.pin);
+    const tabs = [['I', 'Ток'], ['V', 'Напряжение'], ['P', 'Мощность']].map(a => ({
+      label: a[1], pick: () => this.setState({ m: a[0] }),
+      bg: m === a[0] ? '#16263A' : 'transparent', fg: m === a[0] ? '#E8EEF6' : '#8A97A8'
+    }));
+    return {
+      tabs, line, area, sp, col: cfg.col, spOp: m === 'I' ? 1 : 0,
+      yTop: cfg.top, yMid: cfg.mid, yBot: cfg.bot,
+      now: last.toFixed(dec) + cfg.unit,
+      stat: 'мин ' + mn.toFixed(dec) + ' · макс ' + mx.toFixed(dec) + (m === 'I' ? ' · пунктир = уставка' : ''),
+      pinX: px.toFixed(1), pinY: y(vals[cfg.pin]).toFixed(1), pinLx: (px + 8).toFixed(1), pinLabel: cfg.pl,
+      vmin
+    };
+  }
+}
+</script>
+</body>
+</html>

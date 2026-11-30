@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Приборы — Пульт</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Russo+One&family=Exo+2:ital,wght@0,400;0,500;0,600;0,700;1,600;1,800&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#FFB020}a:hover{color:#FFD27A}
+.ro{font-family:'Russo One',sans-serif;font-variant-numeric:tabular-nums}
+.lb{font-family:'Exo 2',sans-serif;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#9C9A96;font-weight:600}
+.pn{background:linear-gradient(180deg,#161618,#111113);border:1px solid #26262A;border-radius:14px}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:9px 0;text-decoration:none;color:#9C9A96;font:600 11px 'Exo 2',sans-serif}
+.pre{height:34px;border-radius:8px;border:1px solid #2C2C31;background:#18181B;font:600 13px 'Exo 2',sans-serif;cursor:pointer}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#0B0B0C;background-image:repeating-linear-gradient(45deg,#0E0E10 0 2px,transparent 2px 6px);color:#F2F0EC;font-family:'Exo 2',sans-serif;display:flex;flex-direction:column;gap:10px;overflow:hidden">
+
+<header style="padding:16px 16px 0;display:flex;justify-content:space-between;align-items:center">
+  <div style="display:flex;flex-direction:column;gap:2px">
+    <span style="font-size:22px;font-weight:800;font-style:italic;letter-spacing:.02em;color:{{stCol}}">{{stTxt}}</span>
+    <span style="font-size:12px;color:#9C9A96">Model S P85 · станция 41 °C</span>
+  </div>
+  <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="lb" style="font-size:10px">связь</span><span class="ro" style="font-size:15px;color:#7DFFB3">{{lat}} с</span></span>
+</header>
+
+<section class="pn" style="margin:0 16px;padding:12px 10px 10px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+  <sc-for list="{{meters}}" as="m" hint-placeholder-count="3">
+    <div style="display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0">
+      <span class="lb" style="font-size:10px">{{m.name}}</span>
+      <span class="ro" style="font-size:30px;line-height:1;color:{{m.col}};text-shadow:0 0 18px {{m.glow}}">{{m.val}}</span>
+      <span style="font-size:12px;color:#9C9A96;margin-top:-2px">{{m.unit}}</span>
+      <div style="display:flex;gap:6px;align-items:stretch;margin-top:4px">
+        <div style="display:flex;flex-direction:column;justify-content:space-between;height:201px;font-size:9px;color:#6F6D69;text-align:right;font-family:'Russo One',sans-serif">
+          <span>{{m.top}}</span><span>{{m.mid}}</span><span>{{m.bot}}</span>
+        </div>
+        <div style="display:flex;flex-direction:column-reverse;gap:3px;width:40px">
+          <sc-for list="{{m.segs}}" as="s" hint-placeholder-count="24"><span style="height:5.5px;border-radius:2px;background:{{s.c}};box-shadow:{{s.g}}"></span></sc-for>
+        </div>
+      </div>
+      <span style="font-size:11px;color:#9C9A96;text-align:center;min-height:14px">{{m.note}}</span>
+    </div>
+  </sc-for>
+</section>
+
+<section class="pn" style="margin:0 16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">
+  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px"><span class="lb" style="font-size:10px">{{sesLbl}}</span><span class="ro" style="font-size:18px">{{el}}</span></div>
+  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px;border-left:1px solid #26262A"><span class="lb" style="font-size:10px">Взято</span><span class="ro" style="font-size:18px">10.4 <span style="font:500 11px 'Exo 2';color:#9C9A96">кВт·ч</span></span></div>
+  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px;border-left:1px solid #26262A"><span class="lb" style="font-size:10px">Мин. сеть</span><span class="ro" style="font-size:18px;color:#7DFFB3">196.2</span></div>
+</section>
+
+<section class="pn" style="margin:0 16px;padding:12px;display:flex;flex-direction:column;gap:10px">
+  <div style="display:flex;align-items:center;gap:10px">
+    <button type="button" onClick="{{dec}}" aria-label="Уменьшить уставку на 1 А" style="width:56px;height:56px;border-radius:12px;border:1px solid #2C2C31;background:#1B1B1E;color:#F2F0EC;font:400 28px 'Russo One';cursor:pointer">−</button>
+    <div style="flex:1;display:flex;flex-direction:column;align-items:center">
+      <span class="lb" style="font-size:10px">Уставка тока</span>
+      <span class="ro" style="font-size:38px;line-height:1.1;color:{{spCol}}">{{sp}}<span style="font:600 16px 'Exo 2';color:#9C9A96"> А</span></span>
+    </div>
+    <button type="button" onClick="{{inc}}" aria-label="Увеличить уставку на 1 А" style="width:56px;height:56px;border-radius:12px;border:1px solid #2C2C31;background:#1B1B1E;color:#F2F0EC;font:400 28px 'Russo One';cursor:pointer">+</button>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px">
+    <sc-for list="{{presets}}" as="p" hint-placeholder-count="5">
+      <button type="button" class="pre" onClick="{{p.pick}}" style="color:{{p.fg}};border-color:{{p.bd}};background:{{p.bg}}">{{p.label}}</button>
+    </sc-for>
+  </div>
+  <button type="button" onClick="{{apply}}" style="height:40px;border-radius:10px;border:1px solid {{apBd}};background:{{apBg}};color:{{apFg}};font:700 13px 'Exo 2',sans-serif;letter-spacing:.08em;cursor:pointer">{{apTxt}}</button>
+</section>
+
+<div style="margin:0 16px">
+  <button type="button" onClick="{{toggle}}" style="width:100%;height:58px;border-radius:14px;border:0;background:{{btnBg}};color:{{btnFg}};font:800 italic 18px 'Exo 2',sans-serif;letter-spacing:.16em;cursor:pointer;box-shadow:{{btnGlow}}">{{btnTxt}}</button>
+</div>
+
+<nav class="nav" style="margin-top:auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:2px 8px 12px;border-top:1px solid #1C1C1F;background:#0B0B0C">
+  <a href="S2-Main.dc.html" style="color:#FFB020"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"></path></svg>Пульт</a>
+  <a href="P-Charts.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 17l5-6 4 3 5-8 4 5"></path></svg>Графики</a>
+  <a href="P-Money.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 20V11M10 20V6M15 20v-6M20 20V9"></path></svg>Деньги</a>
+  <a href="#"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"></path></svg>Журнал</a>
+  <a href="P-Raw.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"></circle><circle cx="12" cy="12" r="1.7"></circle><circle cx="19" cy="12" r="1.7"></circle></svg>Ещё</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"startCharging":{"editor":"boolean","default":true},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { t: 0, sp: 30, applied: 30, running: (p.startCharging ?? true), stopT: 0 }; }
+  componentDidMount() { this.iv = setInterval(() => this.setState(s => ({ t: s.t + 1 })), 1000); }
+  componentWillUnmount() { clearInterval(this.iv); }
+  renderVals() {
+    const { t, sp, applied, running, stopT } = this.state;
+    const cap = Math.min(applied, 29.6);
+    const I = running ? cap - 1 + 0.22 * Math.sin(t * 1.3) : 0;
+    const V = running ? 214 + 0.7 * Math.sin(t * 0.7) : 228.6 + 0.2 * Math.sin(t);
+    const P = Math.round(V * I / 100) / 10;
+    const N = 24;
+    const segs = (frac, col, extra) => Array.from({ length: N }, (_, k) => {
+      const on = k < Math.round(frac * N);
+      const e = extra ? extra(k) : null;
+      return { c: e || (on ? col : '#1E1E21'), g: on && k === Math.round(frac * N) - 1 ? '0 0 10px ' + col : 'none' };
+    });
+    const vFrac = (V - 180) / 70, spK = Math.round(applied / 32 * N) - 1;
+    const meters = [
+      { name: 'Мощность', val: P.toFixed(1), unit: 'кВт', col: '#FFFFFF', glow: 'rgba(255,255,255,.25)', top: '7.4', mid: '3.7', bot: '0', segs: segs(P / 7.4, '#F2F0EC'), note: 'U×I ' + (V * I / 1000).toFixed(2) },
+      { name: 'Сеть', val: V.toFixed(1), unit: 'В', col: '#7DFFB3', glow: 'rgba(125,255,179,.3)', top: '250', mid: '215', bot: '180',
+        segs: segs(vFrac, '#7DFFB3', k => { const v = 180 + 70 * (k + 0.5) / N; const on = k < Math.round(vFrac * N); return on ? null : (v >= 207 && v <= 245 ? '#16301F' : null); }), note: 'норма 207–245' },
+      { name: 'Ток', val: I.toFixed(1), unit: 'А', col: '#FFB020', glow: 'rgba(255,176,32,.35)', top: '32', mid: '16', bot: '0',
+        segs: segs(I / 32, '#FFB020', k => k === spK ? '#F2F0EC' : null), note: 'из ' + applied + ' А' }
+    ];
+    const el0 = 6138 + (running ? t : stopT);
+    const hms = s => Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    const changed = sp !== applied;
+    const presets = [10, 16, 24, 30, 32].map(v => ({
+      label: v + ' А', pick: () => this.setState({ sp: v }),
+      fg: v === sp ? '#1A1200' : '#D8D5CF', bg: v === sp ? '#FFB020' : '#18181B', bd: v === sp ? '#FFB020' : '#2C2C31'
+    }));
+    return {
+      meters, presets, sp,
+      stTxt: running ? 'ЗАРЯЖАЕТСЯ' : 'ОСТАНОВЛЕНА', stCol: running ? '#F2F0EC' : '#FFB020',
+      lat: (0.6 + 0.4 * Math.abs(Math.sin(t * 0.8))).toFixed(1),
+      sesLbl: running ? 'Идёт' : 'Длилась', el: hms(el0),
+      spCol: changed ? '#FFB020' : '#F2F0EC',
+      apTxt: changed ? 'ПРИМЕНИТЬ ' + sp + ' А  (сейчас ' + applied + ')' : 'НА СТАНЦИИ ' + applied + ' А · ПРЕДЕЛ 32 А',
+      apBg: changed ? '#FFB020' : 'transparent', apFg: changed ? '#1A1200' : '#6F6D69', apBd: changed ? '#FFB020' : '#26262A',
+      dec: () => this.setState({ sp: Math.max(6, sp - 1) }), inc: () => this.setState({ sp: Math.min(32, sp + 1) }),
+      apply: () => { if (changed) this.setState({ applied: sp }); },
+      toggle: () => this.setState(running ? { running: false, stopT: t } : { running: true }),
+      btnTxt: running ? '■  СТОП' : '▶  СТАРТ',
+      btnBg: running ? 'linear-gradient(180deg,#E8392C,#B8241A)' : 'linear-gradient(180deg,#3DFF8A,#1FC864)',
+      btnFg: running ? '#FFFFFF' : '#03140A',
+      btnGlow: running ? '0 8px 30px rgba(232,57,44,.35)' : '0 8px 30px rgba(61,255,138,.35)'
+    };
+  }
+}
+</script>
+</body>
+</html>

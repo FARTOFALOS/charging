@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Аврора — Пульт</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@200;300;400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#070A12}
+a{color:#6FE3FF}a:hover{color:#B5F1FF}
+.j{font-family:Jost,sans-serif;font-variant-numeric:tabular-nums}
+.lb{font-size:12px;color:#A3ADBD;font-weight:400;letter-spacing:.02em}
+.gl{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);border-radius:28px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.rb{width:48px;height:48px;border-radius:50%;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#F4F7FB;font:300 24px Jost,sans-serif;cursor:pointer}
+input.rg{-webkit-appearance:none;appearance:none;width:100%;height:32px;margin:0;background:transparent;cursor:pointer}
+input.rg::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(90deg,#3F7CFF 0,#6FE3FF var(--p),rgba(255,255,255,.1) var(--p))}
+input.rg::-moz-range-track{height:8px;border-radius:4px;background:rgba(255,255,255,.1)}
+input.rg::-moz-range-progress{height:8px;border-radius:4px;background:#6FE3FF}
+input.rg::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-9px;border-radius:50%;background:#FFFFFF;box-shadow:0 0 0 6px rgba(111,227,255,.18),0 0 20px rgba(111,227,255,.8)}
+input.rg::-moz-range-thumb{width:26px;height:26px;border:0;border-radius:50%;background:#FFFFFF}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:3px;padding:10px 0 8px;text-decoration:none;color:#97A1B2;font:400 11px Jost,sans-serif}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#070A12;color:#F4F7FB;font-family:Jost,sans-serif;position:relative;overflow:hidden">
+<div aria-hidden="true" style="position:absolute;left:-120px;top:-80px;width:420px;height:420px;border-radius:50%;background:radial-gradient(circle,rgba(63,124,255,.35) 0%,rgba(63,124,255,0) 65%)"></div>
+<div aria-hidden="true" style="position:absolute;right:-160px;top:300px;width:460px;height:460px;border-radius:50%;background:radial-gradient(circle,rgba(150,100,255,.28) 0%,rgba(150,100,255,0) 65%)"></div>
+<div aria-hidden="true" style="position:absolute;left:-60px;bottom:-140px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,rgba(111,227,255,.18) 0%,rgba(111,227,255,0) 65%)"></div>
+
+<div style="position:relative;height:844px;display:flex;flex-direction:column;gap:6px">
+<header style="padding:20px 22px 2px;display:flex;justify-content:space-between;align-items:flex-start">
+  <div style="display:flex;flex-direction:column;gap:2px">
+    <span style="display:flex;align-items:center;gap:10px"><span style="width:9px;height:9px;border-radius:50%;background:{{stCol}};box-shadow:0 0 14px {{stCol}}"></span><span style="font-size:28px;font-weight:300">{{stTxt}}</span></span>
+    <span style="font-size:13px;color:#A3ADBD;padding-left:19px">{{stSub}}</span>
+  </div>
+  <span class="j" style="font-size:13px;color:#A3ADBD;padding-top:8px">ответ {{lat}} с</span>
+</header>
+
+<section class="gl" style="margin:0 14px;padding:14px 20px 14px">
+  <div style="display:flex;justify-content:space-between;align-items:baseline"><span class="lb">Мощность</span><span class="j" style="font-size:12px;color:#A3ADBD">U×I {{vi}} кВт</span></div>
+  <div style="display:flex;align-items:baseline;gap:8px"><span class="j" style="font-size:72px;font-weight:200;line-height:1;letter-spacing:-.03em;text-shadow:0 0 30px rgba(111,227,255,.35)">{{pw}}</span><span style="font-size:20px;font-weight:300;color:#C9D1DD">кВт</span></div>
+  <div style="position:relative;height:8px;margin-top:10px;border-radius:4px;background:rgba(255,255,255,.08)"><div style="position:absolute;left:0;top:0;bottom:0;width:{{pPos}}%;border-radius:4px;background:linear-gradient(90deg,#3F7CFF,#6FE3FF,#C8B5FF);box-shadow:0 0 16px rgba(111,227,255,.6)"></div></div>
+  <div class="j" style="display:flex;justify-content:space-between;font-size:10px;color:#97A1B2;margin-top:4px"><span>0</span><span>2</span><span>4</span><span>6</span><span>7.4</span></div>
+</section>
+
+<section style="margin:0 14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+  <div class="gl" style="padding:12px 16px;display:flex;flex-direction:column;gap:4px">
+    <span class="lb">Напряжение</span>
+    <span><span class="j" style="font-size:38px;font-weight:200;letter-spacing:-.02em;color:#C8B5FF">{{v}}</span><span style="font-size:14px;color:#A3ADBD"> В</span></span>
+    <div style="position:relative;height:6px;border-radius:3px;background:rgba(255,255,255,.08)">
+      <div style="position:absolute;left:38.6%;width:54.3%;top:0;bottom:0;border-radius:3px;background:rgba(200,181,255,.22)"></div>
+      <div style="position:absolute;left:{{vPos}}%;top:-4px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:#C8B5FF;box-shadow:0 0 12px #C8B5FF"></div>
+    </div>
+    <div class="j" style="display:flex;justify-content:space-between;font-size:10px;color:#97A1B2"><span>180</span><span>207</span><span>245</span><span>250</span></div>
+  </div>
+  <div class="gl" style="padding:12px 16px;display:flex;flex-direction:column;gap:4px">
+    <span class="lb">Ток</span>
+    <span><span class="j" style="font-size:38px;font-weight:200;letter-spacing:-.02em;color:#6FE3FF">{{i}}</span><span style="font-size:14px;color:#A3ADBD"> / {{applied}} А</span></span>
+    <div style="position:relative;height:6px;border-radius:3px;background:rgba(255,255,255,.08)">
+      <div style="position:absolute;left:0;top:0;bottom:0;width:{{iPos}}%;border-radius:3px;background:linear-gradient(90deg,#3F7CFF,#6FE3FF);box-shadow:0 0 12px rgba(111,227,255,.7)"></div>
+      <div style="position:absolute;left:{{spPos}}%;top:-4px;width:2px;height:14px;border-radius:1px;background:#FFFFFF"></div>
+    </div>
+    <div class="j" style="display:flex;justify-content:space-between;font-size:10px;color:#97A1B2"><span>0</span><span>16</span><span>32</span></div>
+  </div>
+</section>
+
+<section class="gl" style="margin:0 14px;padding:10px 12px 6px">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;padding:0 6px"><span class="lb">Последние 15 минут</span><span class="j" style="font-size:11px"><span style="color:#6FE3FF">мин {{iMin}} А</span><span style="color:#A3ADBD"> · </span><span style="color:#C8B5FF">мин {{vMin}} В</span></span></div>
+  <svg width="340" height="92" viewBox="0 0 340 92" role="img" aria-label="Ток и напряжение за 15 минут" style="display:block;margin-top:4px">
+    <path d="M30 6H310M30 47H310M30 88H310" stroke="rgba(255,255,255,.06)"></path>
+    <path d="M24 6H30M24 26.5H28M24 47H30M24 67.5H28M24 88H30" stroke="rgba(111,227,255,.6)"></path>
+    <path d="M310 6H316M310 47H316M310 88H316" stroke="rgba(200,181,255,.6)"></path>
+    <text x="21" y="9" fill="#6FE3FF" font-size="9" text-anchor="end" font-family="Jost">32</text>
+    <text x="21" y="50" fill="#6FE3FF" font-size="9" text-anchor="end" font-family="Jost">16</text>
+    <text x="21" y="91" fill="#6FE3FF" font-size="9" text-anchor="end" font-family="Jost">0 А</text>
+    <text x="319" y="9" fill="#C8B5FF" font-size="9" font-family="Jost">250</text>
+    <text x="319" y="50" fill="#C8B5FF" font-size="9" font-family="Jost">215</text>
+    <text x="319" y="91" fill="#C8B5FF" font-size="9" font-family="Jost">180 В</text>
+    <path d="{{vPath}}" stroke="#C8B5FF" stroke-width="1.4" fill="none" opacity=".85"></path>
+    <path d="{{iPath}}" stroke="#6FE3FF" stroke-width="2" fill="none" stroke-linecap="round"></path>
+    <circle cx="310" cy="{{iEndY}}" r="3.5" fill="#6FE3FF"></circle>
+  </svg>
+</section>
+
+<section class="gl" style="margin:0 14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">
+  <div style="padding:10px 16px;display:flex;flex-direction:column"><span class="lb">{{sesLbl}}</span><span class="j" style="font-size:22px;font-weight:300">{{el}}</span></div>
+  <div style="padding:10px 16px;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,.07)"><span class="lb">Взято</span><span class="j" style="font-size:22px;font-weight:300">{{kwh}} <span style="font-size:12px;color:#A3ADBD">кВт·ч</span></span></div>
+  <div style="padding:10px 16px;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,.07)"><span class="lb">Старт</span><span class="j" style="font-size:22px;font-weight:300">20:00</span></div>
+</section>
+
+<section class="gl" style="margin:0 14px;padding:12px 18px;display:flex;flex-direction:column;gap:6px">
+  <div style="display:flex;align-items:center;gap:12px">
+    <div style="flex:1;display:flex;flex-direction:column;align-items:flex-start;gap:4px">
+      <label for="sp2" class="lb">Уставка тока</label>
+      <sc-if value="{{changed}}" hint-placeholder-val="{{ false }}"><button type="button" onClick="{{apply}}" style="height:28px;padding:0 12px;border-radius:14px;border:0;background:linear-gradient(90deg,#3F7CFF,#6FE3FF);color:#04111F;font:500 13px Jost,sans-serif;cursor:pointer">Применить</button></sc-if>
+      <sc-if value="{{same}}" hint-placeholder-val="{{ true }}"><span style="font-size:11px;color:#97A1B2">на станции · предел 32 А</span></sc-if>
+    </div>
+    <button type="button" class="rb" onClick="{{dec}}" aria-label="Уменьшить уставку на 1 А">−</button>
+    <span class="j" style="width:64px;text-align:center;font-size:34px;font-weight:200;color:{{spCol}}">{{sp}}<span style="font-size:13px;color:#A3ADBD"> А</span></span>
+    <button type="button" class="rb" onClick="{{inc}}" aria-label="Увеличить уставку на 1 А">+</button>
+  </div>
+  <input id="sp2" class="rg" type="range" min="6" max="32" step="1" value="{{sp}}" onChange="{{onSp}}" style="--p: {{spFill}}%">
+</section>
+
+<div style="margin:0 14px">
+  <button type="button" onClick="{{toggle}}" style="width:100%;height:58px;border-radius:29px;border:1px solid {{btnBd}};background:{{btnBg}};color:{{btnFg}};font:500 16px Jost,sans-serif;letter-spacing:.03em;display:flex;align-items:center;justify-content:center;gap:12px;cursor:pointer;box-shadow:{{btnGlow}};backdrop-filter:blur(18px)">
+    <span style="width:12px;height:12px;border-radius:{{icR}};background:currentColor"></span>{{btnTxt}}
+  </button>
+</div>
+
+<nav class="nav gl" style="margin:auto 14px 14px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-radius:32px">
+  <a href="V2-Main.dc.html" style="color:#6FE3FF"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M13 2.5 4.5 13.5h6.5l-1 8 8.5-11h-6.5z"></path></svg>Пульт</a>
+  <a href="V2-Charts.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 17c3-1 4-8 7-8s3 5 6 5 3-6 5-8"></path></svg>Графики</a>
+  <a href="V2-Money.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="4" y="10" width="3.5" height="10" rx="1.75"></rect><rect x="10.25" y="5" width="3.5" height="15" rx="1.75"></rect><rect x="16.5" y="12" width="3.5" height="8" rx="1.75"></rect></svg>Деньги</a>
+  <a href="#"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6h12M6 12h12M6 18h7"></path></svg>Журнал</a>
+  <a href="P-Raw.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="18" cy="12" r="1.6"></circle></svg>Ещё</a>
+</nav>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"startCharging":{"editor":"boolean","default":true},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { t: 0, sp: 30, applied: 30, running: (p.startCharging ?? true), stopT: 0 }; }
+  componentDidMount() { this.iv = setInterval(() => this.setState(s => ({ t: s.t + 1 })), 1000); }
+  componentWillUnmount() { clearInterval(this.iv); }
+  renderVals() {
+    const { t, sp, applied, running, stopT } = this.state;
+    const cap = Math.min(applied, 29.6);
+    const I = running ? cap - 1 + 0.22 * Math.sin(t * 1.3) + 0.1 * Math.sin(t * 3.1) : 0;
+    const V = running ? 214 + 0.7 * Math.sin(t * 0.7) : 228.6 + 0.2 * Math.sin(t);
+    const P = Math.round(V * I / 100) / 10;
+    const base = Math.floor(t / 2), N = 90, gs = Math.floor(stopT / 2) + N - 1;
+    const fI = g => { if (!running && g > gs) return 0; const m = ((g % 140) + 140) % 140; if (m === 52) return 2.1; if (m === 53) return 11; return cap - 1 + 0.3 * Math.sin(g * 0.9) + 0.15 * Math.sin(g * 2.7); };
+    const fV = g => { if (!running && g > gs) return 228.4 + 0.3 * Math.sin(g); const m = ((g % 140) + 140) % 140; return 215 + 1.5 * Math.sin(g * 0.31) + 0.6 * Math.sin(g * 1.7) - 19 * Math.exp(-Math.pow((m - 95) / 3, 2)) + (m === 52 ? 9 : 0); };
+    const x = k => 30 + 280 * k / (N - 1), yi = v => 88 - 82 * v / 32, yv = v => 88 - 82 * (v - 180) / 70;
+    const smooth = pts => { let d = 'M' + pts[0][0].toFixed(1) + ' ' + pts[0][1].toFixed(1); for (let q = 0; q < pts.length - 1; q++) { const p0 = pts[q - 1] || pts[q], p1 = pts[q], p2 = pts[q + 1], p3 = pts[q + 2] || p2; d += ' C' + (p1[0] + (p2[0] - p0[0]) / 6).toFixed(1) + ' ' + (p1[1] + (p2[1] - p0[1]) / 6).toFixed(1) + ' ' + (p2[0] - (p3[0] - p1[0]) / 6).toFixed(1) + ' ' + (p2[1] - (p3[1] - p1[1]) / 6).toFixed(1) + ' ' + p2[0].toFixed(1) + ' ' + p2[1].toFixed(1); } return d; };
+    const pi = [], pv = []; let iMin = 99, vMin = 999, li = 0;
+    for (let k = 0; k < N; k++) { const g = base + k, a = fI(g), b = fV(g); pi.push([x(k), yi(a)]); pv.push([x(k), yv(b)]); if (a < iMin) iMin = a; if (b < vMin) vMin = b; li = a; }
+    const tt = running ? t : stopT;
+    const hms = s => Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    const changed = sp !== applied;
+    return {
+      sp, applied, changed, pw: P.toFixed(1), vi: (V * I / 1000).toFixed(2), v: V.toFixed(1), i: I.toFixed(1),
+      pPos: (P / 7.4 * 100).toFixed(1), vPos: ((V - 180) / 70 * 100).toFixed(1), iPos: (I / 32 * 100).toFixed(1), spPos: (applied / 32 * 100).toFixed(1),
+      iPath: smooth(pi), vPath: smooth(pv), iEndY: yi(li).toFixed(1), iMin: iMin.toFixed(1), vMin: vMin.toFixed(1),
+      stTxt: running ? 'Заряжается' : 'Остановлена', stCol: running ? '#6FE3FF' : '#FF8FA8',
+      stSub: running ? 'с 20:00 · станция ' + (41 + 0.1 * Math.round(Math.sin(t / 7) * 3)).toFixed(1) + ' °C' : 'в 21:42 вручную · станция 39.0 °C',
+      lat: (0.6 + 0.4 * Math.abs(Math.sin(t * 0.8))).toFixed(1),
+      sesLbl: running ? 'Идёт' : 'Длилась', el: hms(6138 + tt), kwh: (10.38 + 6.1 * tt / 3600).toFixed(1),
+      same: !changed, spCol: changed ? '#6FE3FF' : '#F4F7FB', spFill: ((sp - 6) / 26 * 100).toFixed(1),
+      spNote: changed ? 'на станции ' + applied + ' А' : 'на станции · предел 32 А',
+      onSp: e => this.setState({ sp: parseInt(e.target.value, 10) }),
+      dec: () => this.setState({ sp: Math.max(6, sp - 1) }), inc: () => this.setState({ sp: Math.min(32, sp + 1) }),
+      apply: () => this.setState({ applied: sp }),
+      toggle: () => this.setState(running ? { running: false, stopT: t } : { running: true }),
+      btnTxt: running ? 'Остановить зарядку' : 'Начать зарядку', icR: running ? '3px' : '50%',
+      btnBg: running ? 'rgba(255,111,145,.12)' : 'linear-gradient(90deg,#3F7CFF,#6FE3FF)', btnFg: running ? '#FFB3C4' : '#04111F',
+      btnBd: running ? 'rgba(255,111,145,.45)' : 'transparent',
+      btnGlow: running ? '0 0 30px rgba(255,111,145,.18)' : '0 10px 34px rgba(111,227,255,.45)'
+    };
+  }
+}
+</script>
+</body>
+</html>

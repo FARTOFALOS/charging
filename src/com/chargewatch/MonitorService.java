@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -26,6 +27,7 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -34,12 +36,17 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * executes control commands queued by the screen (current, start/stop, timers, ...).
  */
 public class MonitorService extends Service implements Runnable {
+    public static final String ACTION_OPEN_NOW = "com.chargewatch.OPEN_NOW";
+    public static final String ACTION_OBSERVE = "com.chargewatch.OBSERVE";
+    static final String ACTION_ALLOW_CONTROL = "com.chargewatch.ALLOW_CONTROL";
     public static final String ACTION_STOP = "com.chargewatch.STOP";
     public static final String ACTION_SILENCE = "com.chargewatch.SILENCE";
     // Read from a PC with: adb logcat -d -s ChargeWatch   (never logs the local key or the Telegram token)
     static final String TAG = "ChargeWatch";
     static final String CH_STATUS = "status";
-    static final String CH_ALERT = "alert_v4";
+    static final String CH_ALERT_PLAIN = "alert_v4", CH_ALERT_DND = "alert_v5";
+    /** Alert channel: the one that rings through «Не беспокоить» once the phone allows it. */
+    static String alertChannel(Context c) { return c.getSystemService(NotificationManager.class).isNotificationPolicyAccessGranted() ? CH_ALERT_DND : CH_ALERT_PLAIN; }
     static final int ID_STATUS = 1;
 
     static final long POLL_MS = 5000;
@@ -55,111 +62,162 @@ public class MonitorService extends Service implements Runnable {
 
     public static volatile boolean running;
     public static volatile boolean connected;
+    static volatile boolean offlineAfterLow;
+    static volatile boolean observationOnly;
     public static volatile String protocol = "";
     public static volatile String lastStatus = "Остановлен";
     public static volatile String lastDps = "";
     public static volatile String lastEvent = "";
     public static volatile long lastFrameAt = 0;
+    static volatile long monitorStartedAt;
+    /** Energy of the running session split by tariff zone (for the live cost on the home screen). */
+    public static volatile double liveKwhDay = 0, liveKwhNight = 0;
+    public static volatile String liveSource = "";
+    public static volatile double liveKwhUnknown, liveCostKnown, liveKwhTotal;
+    static volatile boolean liveEnergyKnown;
+    static volatile String liveSessionId = "";
+    static volatile TelemetrySnapshot telemetry = new TelemetrySnapshot(0, new TreeMap<String,Object>(), new TreeMap<String,Long>());
+    static volatile CommandResult lastCommand;
+    private static volatile MonitorService owner;
 
     // ------------------------------------------------------------------ control commands (queued by the screen / automations)
 
     static final class Cmd {
-        final String label;
+        final String id = UUID.randomUUID().toString();
+        final String label, dp;
+        final Object value;
         final JSONObject dps;
-        Cmd(String label, JSONObject dps) { this.label = label; this.dps = dps; }
+        final boolean automatic;
+        final long queued = SystemClock.elapsedRealtime();
+        long sentAt, deadline;
+        int sequence;
+        boolean acknowledged;
+        Cmd(String label, String dp, Object value, boolean automatic) throws Exception {
+            this.label = label; this.dp = dp; this.value = value; this.automatic = automatic;
+            dps = new JSONObject().put(dp, value);
+        }
     }
-
     private static final ConcurrentLinkedQueue<Cmd> cmdQueue = new ConcurrentLinkedQueue<>();
-    private static final HashSet<String> CONTROL_DPS = new HashSet<>();
-    static {
-        // Only data points the charger itself reports on the LAN (verified in its status frames): current setting,
-        // delay/charge timers, RFID requirement and the start/stop operation. DP 14/16/18 exist only in the cloud model.
-        for (String s : new String[]{"114", "115", "116", "117", "118", "119", "123", "124", "126"}) CONTROL_DPS.add(s);
-    }
-
-    /** {dp, min, max} of the "set current" data point that matches the charger's rated maximum, or null if unknown. */
     static int[] currentSpec() {
-        String max = "Max32A";
-        try {
-            JSONObject d = new JSONObject(lastDps.isEmpty() ? "{}" : lastDps);
-            if (d.has("113")) max = d.getString("113");
-        } catch (Exception ignored) { }
-        switch (max) {
-            case "Max16A": return new int[]{114, 8, 16};
-            case "Max32A": return new int[]{115, 8, 32};
-            case "Max40A": return new int[]{116, 8, 40};
-            case "Max50A": return new int[]{117, 8, 50};
-            case "Max80A": return new int[]{126, 24, 80};
-            default: return null;
-        }
+        return ChargerCapabilities.currentSpec(String.valueOf(telemetry.values.get("113")));
     }
-
-    /**
-     * Validates and queues a write. Returns an error text for the user, or null when the command was queued.
-     * Every value is range-checked here, and currents are capped by the user's "max current" setting.
-     */
     static String command(Context c, String label, String dp, Object value) {
-        if (!running || !connected) return "Нет связи с зарядкой — команда не отправлена.";
-        if (!"3.3".equals(protocol)) return "Управление проверено только для протокола 3.3 (сейчас " + protocol + ").";
-        if (!CONTROL_DPS.contains(dp)) return "Недопустимая команда: DP " + dp;
-        try {
-            JSONObject dps = new JSONObject();
-            int[] spec = currentSpec();
-            if (spec != null && dp.equals(String.valueOf(spec[0]))) {
-                int a = ((Number) value).intValue();
-                int cap = (int) Math.min(spec[2], Prefs.num(c, Prefs.MAX_AMPS));
-                if (a < spec[1] || a > cap) return "Ток " + a + " А вне допустимого диапазона " + spec[1] + "–" + cap + " А (предел задан в Настройках).";
-                dps.put(dp, a);
-            } else if (dp.equals("114") || dp.equals("116") || dp.equals("117") || dp.equals("126") || dp.equals("115")) {
-                return "Этот параметр тока не относится к вашей зарядке.";
-            } else if (dp.equals("118") || dp.equals("119")) {
-                int h = ((Number) value).intValue();
-                if (h < 0 || h > 15) return "Часы должны быть от 0 до 15.";
-                dps.put(dp, h);
-            } else if (dp.equals("124")) {
-                String v = String.valueOf(value);
-                if (!v.equals("OpenCharging") && !v.equals("CloseCharging")) return "Недопустимая операция.";
-                dps.put(dp, v);
-            } else if (dp.equals("123")) {
-                dps.put(dp, ((Boolean) value).booleanValue());
-            } else {
-                return "Недопустимая команда.";
+        return enqueue(c, label, dp, value, false);
+    }
+    private static String validate(Context c, String dp, Object value, boolean automatic) {
+        long now = System.currentTimeMillis(); TelemetrySnapshot t = telemetry;
+        if (observationOnly) return "Включён режим только наблюдения.";
+        if (!running || !connected || !t.isFresh(now)) return "Нет свежих данных — команда не отправлена.";
+        if (!"3.3".equals(protocol)) return "Запись разрешена только для протокола 3.3.";
+        if (!t.values.containsKey(dp) || t.values.get(dp) == JSONObject.NULL) return "Станция не сообщила параметр DP " + dp;
+        int[] spec = currentSpec();
+        if (specDp(dp)) {
+            if (spec == null || !t.fresh("113", now) || !t.fresh(dp, now) || !dp.equals(String.valueOf(spec[0]))) return "Номинал станции не подтверждён.";
+            if (!Prefs.get(c).contains(Prefs.MAX_AMPS) || Prefs.num(c, Prefs.MAX_AMPS) <= 0)
+                return "Сначала задайте допустимый ток вашей линии в настройках.";
+            if (!(value instanceof Number) || !ChargerCapabilities.validCurrent(spec, Prefs.num(c, Prefs.MAX_AMPS), ((Number)value).doubleValue()))
+                return "Ток вне подтверждённого диапазона станции и предела линии.";
+        } else if (dp.equals("118") || dp.equals("119")) {
+            if (!(value instanceof Number)) return "Некорректный таймер.";
+            double v = ((Number)value).doubleValue();
+            if (!Double.isFinite(v) || v != Math.floor(v) || v < 0 || v > 15) return "Таймер: целое число от 0 до 15 часов.";
+        } else if (dp.equals("123")) {
+            if (!(value instanceof Boolean)) return "Некорректное значение RFID.";
+        } else if (dp.equals("124")) {
+            if (!"OpenCharging".equals(value) && !"CloseCharging".equals(value)) return "Неизвестная операция.";
+            if (automatic && !Prefs.flag(c, Prefs.CONTROL_VERIFIED + ("OpenCharging".equals(value) ? "_start" : "_stop"))) return "Автозапуск/остановка недоступны до проверки ручной команды на станции.";
+            if ("OpenCharging".equals(value)) {
+                if (!t.fresh(Prefs.str(c, Prefs.DP_STATE), now) || !t.fresh(Prefs.str(c, Prefs.DP_FAULT), now)) return "Нет свежего состояния и неисправностей.";
+                String state = String.valueOf(t.values.get(Prefs.str(c, Prefs.DP_STATE)));
+                if (!("connect".equals(state) || "wait_charing".equals(state) || "finish".equals(state))) return "Станция сейчас не готова к запуску.";
+                if (t.number(Prefs.str(c, Prefs.DP_FAULT), 1, now) != 0) return "Станция сообщает неисправность.";
+                if (automatic && Prefs.flag(c, Prefs.MANUAL_HOLD)) return "Автозапуск приостановлен ручной остановкой или лимитом.";
+                if (spec == null || !Prefs.get(c).contains(Prefs.MAX_AMPS)) return "Сначала подтвердите предел тока линии.";
+                double set = t.number(String.valueOf(spec[0]), 1, now);
+                if (!ChargerCapabilities.validCurrent(spec, Prefs.num(c, Prefs.MAX_AMPS), set)) return "Установленный ток не соответствует пределу линии.";
             }
-            cmdQueue.add(new Cmd(label, dps));
-            Log.i(TAG, "CMD queued: " + label + " " + dps);
+        } else return "Недопустимая команда DP " + dp;
+        if (automatic && !dp.equals("124") && !t.fresh(dp, now)) return "Нет свежего установленного значения.";
+        return null;
+    }
+    private static synchronized String enqueue(Context c, String label, String dp, Object value, boolean automatic) {
+        String error = validate(c, dp, value, automatic); if (error != null) return error;
+        MonitorService service = owner;
+        if (service == null || !service.active) return "Мониторинг останавливается.";
+        if (cmdQueue.size() >= 4) return "Дождитесь завершения предыдущих команд.";
+        for (Cmd pending : cmdQueue) if (pending.dp.equals(dp) && (automatic || !pending.automatic)) return "Команда уже ожидает отправки.";
+        try {
+            Cmd cmd = new Cmd(label, dp, value, automatic);
+            if (!automatic) {
+                service.manualPriorityUntil = SystemClock.elapsedRealtime() + VERIFY_MS;
+                for (Cmd pending : cmdQueue) {
+                    if (pending.automatic && ("124".equals(dp) || pending.dp.equals(dp))) cmdQueue.remove(pending);
+                }
+                if ("124".equals(dp) && "CloseCharging".equals(value))
+                    Prefs.get(c).edit().putString(Prefs.MANUAL_HOLD, "1").apply();
+                if (specDp(dp)) service.manualCurrentChanged = true;
+            }
+            cmdQueue.add(cmd);
+            lastCommand = new CommandResult(cmd.id, label, CommandResult.Status.QUEUED, "Ожидает отправки");
             return null;
-        } catch (Exception e) {
-            return "Ошибка команды: " + e.getMessage();
-        }
+        } catch (Exception e) { return "Некорректная команда: " + e.getMessage(); }
+    }
+    private static boolean specDp(String dp) {
+        return dp.equals("114") || dp.equals("115") || dp.equals("116") || dp.equals("117") || dp.equals("126");
     }
 
     // ------------------------------------------------------------------ state
 
     private Thread worker;
+    private volatile boolean active;
+    private volatile TuyaClient activeClient;
+    private volatile boolean manualCurrentChanged;
+    private final Map<String, Long> observedAt = new TreeMap<>();
+    private long confirmedStopAt, lastScheduleTick;
+    private String confirmedStopReason = "", sessionId = "";
+    private long sObservedFrom, sObservedTo, sEnergyAt, sGapMs;
+    private boolean sessionPaused, sessionHadGap, restoredSession;
+    private double sUnknown, sCostKnown;
+    private JSONObject dailyEnergy = new JSONObject();
+    private int sInterruptions;
+    private long lastGoodWall;
+    private long automationAttemptAt, sCheckpointAt;
+    private double sLastPrice = Double.NaN;
+    private boolean sStartKnown;
+    private String sagCommandId = "";
+    private boolean departureWarned;
+    private volatile long manualPriorityUntil;
+    private int sagAppliedA;
+    private boolean restoringSag;
     private PowerManager.WakeLock wakeLock;
     private int alertId = 100;
 
     private final Map<String, Object> dps = new TreeMap<>();
-    private final ArrayList<Object[]> verifying = new ArrayList<>(); // {label, JSONObject dps, Long deadline}
+    private final ArrayList<Cmd> verifying = new ArrayList<>();
     private boolean wasCharging = false;
     private boolean haveCurrent = false;
     private boolean errorActive = false;
     private int faultBits = 0;
-    private long dropAt = 0;
+    private final CurrentDrop currentDrop = new CurrentDrop(DROP_CONFIRM_MS, OFFLINE_MS);
+    private JSONObject flowingSample, firstLowSample, lastStationFrame;
 
     // session being tracked
-    private long sT0 = 0;
-    private double sMinV, sMaxV, sMaxA, sSumA, sKwh;
+    private long sT0 = 0, sPlug = 0;
+    private double sMinV, sMaxV, sMaxA, sSumA, sKwh, sPeakKw, sKwhDay, sKwhNight, sLastKwh, sStartV, sEndV;
     private int sN;
+    private String sSource = "";
+    // when the car was plugged in (0 = unknown) and which start command we sent last
+    private long plugAt = 0, lastStartCmdAt = 0;
+    private boolean seenUnplugged = false;
+    private String lastStartCmd = null;
 
     // warnings / automations
-    private boolean lowVActive, highVActive, tempActive, pluggedAlerted;
+    private boolean highVActive, tempActive, pluggedAlerted;
     private long pluggedSince = 0;
     private boolean sagActive;
     private long sagSince = 0, okSince = 0;
     private int sagRestoreA = 0;
     private boolean limitDone;
-    private int lastSchedKey = -1;
     private String lastKeySet = "";
 
     // Bit labels of the charger's "fault" DP (from the device model).
@@ -185,7 +243,14 @@ public class MonitorService extends Service implements Runnable {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_ALLOW_CONTROL.equals(intent.getAction())) {
+            if (worker == null) { stopSelf(); return START_NOT_STICKY; }
+            Prefs.get(this).edit().putBoolean("observe_only", false).apply();
+            observationOnly = false;
+            return START_STICKY;
+        }
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            Prefs.get(this).edit().putBoolean("monitor_requested", false).apply();
             Sound.stop();
             stopSelf();
             return START_NOT_STICKY;
@@ -195,6 +260,7 @@ public class MonitorService extends Service implements Runnable {
             if (worker == null) stopSelf(); // monitoring is off: don't start it just to silence
             return worker == null ? START_NOT_STICKY : START_STICKY;
         }
+        Prefs.migrate(this);
         History.init(this);
         createChannels(this);
         Notification n = statusNotification("Запуск мониторинга…");
@@ -204,7 +270,15 @@ public class MonitorService extends Service implements Runnable {
             startForeground(ID_STATUS, n);
         }
         if (worker == null) {
-            running = true;
+            SharedPreferences preferences = Prefs.get(this);
+            if (intent != null) preferences.edit().putBoolean("monitor_requested", true)
+                    .putBoolean("observe_only", ACTION_OBSERVE.equals(intent.getAction())).apply();
+            observationOnly = preferences.getBoolean("observe_only", false);
+            active = true; owner = this; running = true; connected = false;
+            liveSource = ""; liveSessionId = ""; liveEnergyKnown = false;
+            lastFrameAt = 0; lastDps = ""; lastCommand = null; offlineAfterLow = false;
+            monitorStartedAt = System.currentTimeMillis();
+            telemetry = new TelemetrySnapshot(0, new TreeMap<String,Object>(), new TreeMap<String,Long>());
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chargewatch:monitor");
             wakeLock.acquire();
@@ -218,15 +292,17 @@ public class MonitorService extends Service implements Runnable {
     @Override
     public void onDestroy() {
         Log.i(TAG, "STOP monitoring");
-        History.flush();
-        Sound.stop();
-        running = false;
+        active = false;
         connected = false;
-        cmdQueue.clear();
-        if (worker != null) worker.interrupt();
+        TuyaClient socket = activeClient; if (socket != null) socket.close();
+        if (worker != null) {
+            worker.interrupt();
+            try { worker.join(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        checkpoint(); History.flush(); Sound.stop();
+        if (owner == this) { running = false; connected = false; owner = null; cmdQueue.clear(); lastStatus = "Остановлен"; }
         worker = null;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-        lastStatus = "Остановлен";
         super.onDestroy();
     }
 
@@ -235,99 +311,100 @@ public class MonitorService extends Service implements Runnable {
     @Override
     public void run() {
         SharedPreferences p = Prefs.get(this);
-        String ip = p.getString(Prefs.IP, "").trim();
-        String devId = p.getString(Prefs.DEV_ID, "").trim();
-        String key = p.getString(Prefs.KEY, "");
-        String version = p.getString(Prefs.VERSION, "auto").trim();
-
-        long lastOk = System.currentTimeMillis();
-        long lastScan = 0;
-        boolean offlineAlerted = false;
-
-        while (running) {
+        String ip = p.getString(Prefs.IP, "").trim(), devId = p.getString(Prefs.DEV_ID, "").trim();
+        String key = p.getString(Prefs.KEY, ""), version = p.getString(Prefs.VERSION, "auto").trim();
+        long lastOk = SystemClock.elapsedRealtime(), lastScan = 0;
+        boolean offlineAlerted = false; restoreSession();
+        while (alive()) {
             TuyaClient c = null;
             try {
                 if (version.isEmpty() || "auto".equals(version)) {
                     setStatus("Определяю версию протокола…");
                     String v = TuyaClient.detectVersion(ip, devId, key, 4000);
-                    if (v == null) throw new java.io.IOException("зарядка не ответила на " + ip);
-                    version = v;
-                    p.edit().putString(Prefs.VERSION, v).apply();
+                    if (!alive()) break;
+                    if (v == null) throw new java.io.IOException("станция не ответила");
+                    version = v; p.edit().putString(Prefs.VERSION, v).apply();
                 }
-                protocol = version;
-                c = new TuyaClient(ip, devId, key, version);
-                c.connect(5000);
-                c.setReadTimeout(1000);
-                long nextQuery = 0;
-                while (running) {
-                    long now = System.currentTimeMillis();
-                    if (now >= nextQuery) {
-                        c.sendQuery();
-                        nextQuery = now + POLL_MS;
-                    }
-                    Cmd cmd;
-                    while (connected && (cmd = cmdQueue.poll()) != null) {
-                        c.sendControl(cmd.dps.toString());
-                        verifying.add(new Object[]{cmd.label, cmd.dps, Long.valueOf(System.currentTimeMillis() + VERIFY_MS)});
-                        note("🎛 Команда: " + cmd.label);
-                        nextQuery = 0; // read the result back right away
-                    }
-                    try {
-                        TuyaClient.Frame f = c.readFrame();
-                        if (f.cmd == 7 || f.cmd == 0x12) Log.i(TAG, "FRAME cmd=" + f.cmd + " rc=" + f.retcode + " " + (f.text == null ? "" : f.text));
-                        if (f.text != null && f.text.contains("\"dps\"")) {
-                            connected = true;
-                            lastFrameAt = System.currentTimeMillis();
-                            handleStatus(f.text);
-                            lastOk = System.currentTimeMillis();
-                            if (offlineAlerted) {
-                                info("✅ Связь с зарядкой восстановлена", "Connection restored");
-                                offlineAlerted = false;
+                protocol = version; c = new TuyaClient(ip, devId, key, version); activeClient = c;
+                c.connect(5000); if (!alive()) break; c.setReadTimeout(1000);
+                dps.clear(); observedAt.clear();
+                long nextQuery = 0, connectionStarted = SystemClock.elapsedRealtime();
+                while (alive()) {
+                    long clock = SystemClock.elapsedRealtime();
+                    if (clock >= nextQuery) { c.sendQuery(); nextQuery = clock + POLL_MS; }
+                    if (connected && verifying.isEmpty()) {
+                        Cmd cmd = cmdQueue.poll();
+                        if (cmd != null) {
+                            String error = clock - cmd.queued > VERIFY_MS ? "Команда устарела" : validate(this, cmd.dp, cmd.value, cmd.automatic);
+                            if (cmd.automatic && clock < manualPriorityUntil) error = "Приоритет ручного управления";
+                            if (error != null) result(cmd, CommandResult.Status.REJECTED, error);
+                            else {
+                                cmd.sentAt = System.currentTimeMillis(); cmd.deadline = clock + VERIFY_MS;
+                                verifying.add(cmd); cmd.sequence = c.sendControl(cmd.dps.toString());
+                                result(cmd, CommandResult.Status.SENT, "Отправлена; ожидается новое состояние");
+                                if ("124".equals(cmd.dp) && "OpenCharging".equals(cmd.value)) {
+                                    lastStartCmd = cmd.automatic ? "по расписанию" : "ручная команда приложения";
+                                    lastStartCmdAt = cmd.sentAt;
+                                }
+                                nextQuery = 0;
                             }
                         }
-                    } catch (SocketTimeoutException ignored) {
                     }
-                    if (System.currentTimeMillis() - lastOk > OFFLINE_MS)
-                        throw new java.io.IOException("нет данных больше " + OFFLINE_MS / 1000 + " с");
+                    try {
+                        TuyaClient.Frame f = c.readFrame(); if (!alive()) break;
+                        if (f.cmd == TuyaClient.CONTROL && !verifying.isEmpty()) {
+                            Cmd cmd = verifying.get(0);
+                            if (cmd.sequence == f.seq && f.retcode != null) {
+                                if (f.retcode != 0) {
+                                    result(cmd, CommandResult.Status.REJECTED, "Код отказа станции: " + f.retcode);
+                                    verifying.clear();
+                                } else if (!cmd.acknowledged) {
+                                    cmd.acknowledged = true;
+                                    result(cmd, CommandResult.Status.ACKNOWLEDGED, "Станция приняла команду; проверяю результат");
+                                }
+                            }
+                        }
+                        if (f.text != null && f.cmd != TuyaClient.CONTROL) {
+                            if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
+                                reportLinkLost(lastOk);
+                                offlineAlerted = true;
+                            }
+                            if (handleStatus(f.text)) {
+                                lastOk = SystemClock.elapsedRealtime();
+                                if (offlineAlerted) { info("Связь со станцией восстановлена", "Connection restored"); offlineAlerted = false; }
+                            }
+                        }
+                    } catch (SocketTimeoutException ignored) { }
+                    checkVerification(SystemClock.elapsedRealtime()); scheduleTick(System.currentTimeMillis());
+                    long reference = connected ? lastOk : connectionStarted;
+                    if (SystemClock.elapsedRealtime() - reference >= OFFLINE_MS) throw new java.io.IOException("нет корректных данных 20 с");
                 }
             } catch (Exception e) {
-                connected = false;
-                if (!running) break;
-                setStatus("Нет связи: " + e.getMessage());
-                if (!offlineAlerted && System.currentTimeMillis() - lastOk > OFFLINE_MS) {
-                    alert("⚠ Зарядка не отвечает",
-                            "Нет связи с зарядкой больше " + OFFLINE_MS / 1000
-                                    + " с. Возможно, пропал свет или выключена раздача Wi‑Fi.",
-                            "Lost connection to the charger");
+                if (!alive()) break;
+                connected = false; sessionHadGap = sT0 != 0; sagSince = okSince = pluggedSince = 0;
+                for (Cmd cmd : verifying) result(cmd, CommandResult.Status.UNKNOWN, "Связь прервана; результат неизвестен");
+                verifying.clear(); Cmd pending;
+                while ((pending = cmdQueue.poll()) != null) result(pending, CommandResult.Status.REJECTED, "Отменена при разрыве связи");
+                checkpoint(); setStatus("Нет связи: " + e.getMessage());
+                if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
+                    reportLinkLost(lastOk);
                     offlineAlerted = true;
-                    wasCharging = false;
-                    dropAt = 0;
-                    cmdQueue.clear();
                 }
-                // The hotspot may have come back on a different subnet: look for the charger again.
-                if (running && System.currentTimeMillis() - lastScan > SCAN_EVERY_MS) {
-                    lastScan = System.currentTimeMillis();
-                    setStatus("Ищу зарядку в сети…");
-                    String hit = Discovery.find(devId, key, version);
-                    if (hit != null) {
-                        String[] parts = hit.split("\\|");
-                        if (!parts[0].equals(ip)) {
-                            ip = parts[0];
-                            p.edit().putString(Prefs.IP, ip).apply();
-                            info("Зарядка найдена: " + ip, null);
-                        }
-                        version = parts[1];
-                        p.edit().putString(Prefs.VERSION, version).apply();
-                        continue;
-                    }
+                scheduleTick(System.currentTimeMillis());
+                if (SystemClock.elapsedRealtime() - lastScan >= SCAN_EVERY_MS) {
+                    lastScan = SystemClock.elapsedRealtime(); setStatus("Ищу станцию в локальной сети…");
+                    String hit = Discovery.find(devId, key, version); if (!alive()) break;
+                    if (hit != null) { String[] parts = hit.split("\\|"); ip = parts[0]; version = parts[1];
+                        p.edit().putString(Prefs.IP, ip).putString(Prefs.VERSION, version).apply(); }
                 }
-                sleep(3000);
+                sleep(1000);
             } finally {
-                connected = false;
-                if (c != null) c.close();
+                if (owner == this) connected = false;
+                if (c != null) c.close(); activeClient = null;
             }
         }
     }
+    private boolean alive() { return active && owner == this && !Thread.currentThread().isInterrupted(); }
 
     // ------------------------------------------------------------------ status handling
 
@@ -343,13 +420,15 @@ public class MonitorService extends Service implements Runnable {
         } catch (Exception e) { return -1; }
     }
 
-    private void handleStatus(String json) throws Exception {
-        JSONObject o = new JSONObject(json);
+    private synchronized boolean handleStatus(String json) throws Exception {
+        JSONObject o;
+        try { o = new JSONObject(json); } catch (org.json.JSONException ignored) { return false; }
         JSONObject d = o.optJSONObject("dps");
         if (d == null && o.optJSONObject("data") != null) d = o.getJSONObject("data").optJSONObject("dps");
-        if (d == null) return;
+        if (d == null || d.length() == 0 || !alive()) return false;
         long tNow = System.currentTimeMillis();
         History.raw(tNow, json);
+        lastStationFrame = d;
         Iterator<String> it = d.keys();
         while (it.hasNext()) {
             String k = it.next();
@@ -358,9 +437,12 @@ public class MonitorService extends Service implements Runnable {
             if (ov != null && !ov.equals(nv) && !VOLATILE.contains("," + k + ",")) {
                 History.change(tNow, k, String.valueOf(ov), String.valueOf(nv));
             }
-            dps.put(k, nv);
+            dps.put(k, nv); observedAt.put(k, tNow);
         }
-        lastDps = new JSONObject(dps).toString();
+        telemetry = new TelemetrySnapshot(tNow, dps, observedAt);
+        lastDps = telemetry.json().toString(); lastFrameAt = tNow; connected = true;
+        offlineAfterLow = false;
+        checkVerification(SystemClock.elapsedRealtime());
         String keySet = dps.keySet().toString();
         if (!keySet.equals(lastKeySet)) {
             lastKeySet = keySet;
@@ -373,48 +455,81 @@ public class MonitorService extends Service implements Runnable {
         String dpState = Prefs.str(this, Prefs.DP_STATE).trim();
         String errVal = Prefs.str(this, Prefs.STATE_ERROR).trim();
         String dpV = Prefs.str(this, Prefs.DP_VOLTAGE).trim();
-        String stateNow = (!dpState.isEmpty() && dps.containsKey(dpState)) ? String.valueOf(dps.get(dpState)) : "";
+        String stateNow = telemetry.fresh(dpState, tNow) ? String.valueOf(dps.get(dpState)) : "";
 
-        double volts = (!dpV.isEmpty() && dps.containsKey(dpV)) ? dbl(dps.get(dpV), 0) / 10.0 : Double.NaN;
-        double amps = (!dpCur.isEmpty() && dps.containsKey(dpCur)) ? dbl(dps.get(dpCur), 0) / (scale == 0 ? 1 : scale) : Double.NaN;
-        double kwh = dps.containsKey("112") ? dbl(dps.get("112"), 0) / 10.0 : Double.NaN;
-        double tempC = dps.containsKey("110") ? dbl(dps.get("110"), 0) / 10.0 : Double.NaN;
+        double volts = telemetry.number(dpV, 10, tNow), amps = telemetry.number(dpCur, scale, tNow);
+        double kwh = telemetry.number("112", 10, tNow), tempC = telemetry.number("110", 10, tNow);
+        String dpFault = Prefs.str(this, Prefs.DP_FAULT).trim();
 
-        History.sample(tNow, volts, amps);
+        if (d.has(dpV) || d.has(dpCur)) History.sample(tNow, d.has(dpV) ? volts : Double.NaN, d.has(dpCur) ? amps : Double.NaN);
+        History.recordTelemetry(tNow, d, "station");
+        long prior = lastGoodWall == 0 && restoredSession ? sObservedTo : lastGoodWall;
+        if (prior > 0 && tNow - prior >= OFFLINE_MS) {
+            History.gap(prior, tNow, restoredSession && lastGoodWall == 0
+                    ? "Мониторинг возобновлён после перезапуска" : "Станция не передавала данные");
+            if (sT0 != 0) { sGapMs += tNow - prior; sessionHadGap = true; }
+        }
+        lastGoodWall = tNow;
+        if (sT0 != 0 && !stateNow.isEmpty()) {
+            // A lower meter after a blind interval cannot prove continuity with the previous plug.
+            if (sessionHadGap && d.has("112") && Double.isFinite(kwh) && Double.isFinite(sLastKwh)
+                    && kwh < sLastKwh && !"no_connet".equals(stateNow) && !STATE_FINISH.equals(stateNow)) {
+                endSession("Счётчик изменился вне наблюдения; окончание неизвестно", false);
+            } else sObservedTo = tNow;
+        }
+        History.maintain(this, tNow);
 
+        if ("no_connet".equals(stateNow)) {
+            if (sT0 != 0) {
+                endSession("Станция сообщила: автомобиль отключён", true);
+                info("Станция сообщила: автомобиль отключён", null);
+            }
+            plugAt = 0; seenUnplugged = true;
+        } else if (!stateNow.isEmpty() && plugAt == 0 && seenUnplugged) { plugAt = tNow; seenUnplugged = false; }
+        if (!Double.isFinite(amps) && sT0 != 0 && d.has(dpState) && STATE_FINISH.equals(stateNow)) {
+            endSession("Завершена станцией", false);
+            info("Зарядка завершена по статусу станции", "Charge complete");
+        }
         StringBuilder st = new StringBuilder();
         if (!Double.isNaN(amps)) {
-            boolean charging = amps >= thr;
+            boolean charging = amps >= thr; double kw = telemetry.number("109", 10, tNow);
             if (charging) {
-                dropAt = 0;
-                if (sT0 == 0) startSession(tNow, ctimeMs(dps.get("120")), kwh);
-                trackSession(volts, amps, kwh);
-                if (haveCurrent && !wasCharging) {
-                    info(String.format(Locale.US, "🔌 Зарядка началась: %.1f A", amps), "Charge started");
+                if (sT0 == 0) {
+                    startSession(tNow, ctimeMs(dps.get("120")), kwh, volts, kw);
+                    if (haveCurrent && !wasCharging) info("Зарядка началась", "Charge started");
                 }
-            } else {
-                if (haveCurrent && wasCharging) dropAt = tNow; // current just vanished: decide failure vs. normal end shortly
-                if (dropAt > 0) {
-                    if (STATE_FINISH.equalsIgnoreCase(stateNow)) {
-                        endSession("завершена");
-                        info("🔋 Зарядка завершена", "Charge complete");
-                        dropAt = 0;
-                    } else if (tNow - dropAt >= DROP_CONFIRM_MS) {
-                        endSession("прервана");
-                        alert("⚡ Ток пропал — машина не заряжается",
-                                String.format(Locale.US, "Ток упал до %.1f A (порог %.1f A), зарядка не сообщила о завершении.", amps, thr),
-                                "Charging stopped. No current.");
-                        dropAt = 0;
+                if (d.has(dpCur)) {
+                    currentDrop.measure(SystemClock.elapsedRealtime(), amps, thr);
+                    flowingSample = incidentSample(tNow, amps, volts, stateNow, dpFault, d);
+                    firstLowSample = null;
+                    if (sessionPaused) { info("Зарядка возобновилась", "Charge started"); sessionPaused = false; }
+                }
+                if (d.has(dpCur) || d.has("112")) trackSession(tNow, volts, amps, d.has("112") ? kwh : Double.NaN, kw);
+            } else if (sT0 != 0) {
+                if (d.has("112")) trackSession(tNow, volts, amps, kwh, kw);
+                if (confirmedStopAt > 0 && tNow - confirmedStopAt < 60000) {
+                    endSession(confirmedStopReason, true); confirmedStopAt = 0;
+                } else if (STATE_FINISH.equalsIgnoreCase(stateNow)) {
+                    endSession("Завершена станцией", !sessionHadGap && !restoredSession); info("Зарядка завершена", "Charge complete");
+                } else if (d.has(dpCur)) {
+                    CurrentDrop.Event event = currentDrop.measure(SystemClock.elapsedRealtime(), amps, thr);
+                    if (event == CurrentDrop.Event.FIRST_LOW)
+                        firstLowSample = incidentSample(tNow, amps, volts, stateNow, dpFault, d);
+                    else if (event == CurrentDrop.Event.LOW_WITH_REPLIES) {
+                        if (!sessionPaused) sInterruptions++;
+                        sessionPaused = true;
+                        JSONObject sample = incidentSample(tNow, amps, volts, stateNow, dpFault, d);
+                        alert("Ток упал, станция отвечает",
+                                String.format(Locale.US, "Повторный замер: %.1f А, порог %.1f А. Связь есть. %s",
+                                        amps, thr, onlineInterruptionHint(sample)), "Charging paused. Charger is online",
+                                incidentSnapshot("low_online", sample));
+                        checkpoint();
                     }
                 }
-                limitDone = false;
             }
-            wasCharging = charging;
-            haveCurrent = true;
-            st.append(String.format(Locale.US, "Ток %.1f A — %s", amps, charging ? "заряжается" : "НЕ заряжается"));
-        } else {
-            st.append("Связь есть. Выберите DP тока в настройках.");
-        }
+            wasCharging = charging; haveCurrent = true;
+            st.append(String.format(Locale.US, "Ток %.1f A — %s", amps, charging ? "заряжается" : "нет потока энергии"));
+        } else st.append("Связь есть; ожидаются свежие показания тока");
         if (!Double.isNaN(volts)) st.append(String.format(Locale.US, " · %.0f В", volts));
         if (!stateNow.isEmpty()) {
             st.append(" · статус: ").append(stateNow);
@@ -422,8 +537,7 @@ public class MonitorService extends Service implements Runnable {
             if (isErr && !errorActive) alert("⚠ Ошибка зарядки", "Зарядка сообщает статус: " + stateNow, "Charger error");
             errorActive = isErr;
         }
-        String dpFault = Prefs.str(this, Prefs.DP_FAULT).trim();
-        if (!dpFault.isEmpty() && dps.containsKey(dpFault)) {
+        if (!dpFault.isEmpty() && telemetry.fresh(dpFault, tNow)) {
             int bits = (int) dbl(dps.get(dpFault), 0);
             if (bits != 0 && bits != faultBits) {
                 alert("⚠ Неисправность зарядки", "Коды: " + faultNames(bits), "Charger fault");
@@ -432,54 +546,238 @@ public class MonitorService extends Service implements Runnable {
             if (bits != 0) st.append(" · НЕИСПРАВНОСТЬ: ").append(faultNames(bits));
         }
 
+        if (sT0 != 0 && tNow - sCheckpointAt >= 5000) checkpoint();
         checkWarnings(tNow, volts, tempC, stateNow);
-        runAutomations(tNow, volts, amps, kwh);
-        checkVerification(tNow);
-        setStatus(st.toString());
+        runAutomations(tNow, volts, amps, sT0 == 0 || !liveEnergyKnown ? Double.NaN : sKwh);
+        setStatus(st.toString()); return true;
+    }
+
+    private JSONObject incidentSample(long at, double amps, double volts, String state, String faultDp, JSONObject frame) throws Exception {
+        JSONObject sample = new JSONObject().put("at", at).put("amps", amps).put("frame", frame);
+        if (Double.isFinite(volts)) sample.put("volts", volts);
+        if (!state.isEmpty()) sample.put("state", state);
+        double fault = telemetry.number(faultDp, 1, at);
+        if (Double.isFinite(fault)) sample.put("fault", (int) fault);
+        return sample;
+    }
+
+    private JSONObject incidentSnapshot(String type, JSONObject repeated) {
+        JSONObject snapshot = telemetry.json();
+        JSONObject evidence = new JSONObject();
+        try {
+            evidence.put("type", type).put("lastReplyAt", lastFrameAt);
+            evidence.put("priorFlow", flowingSample).put("firstLow", firstLowSample);
+            evidence.put("repeatedLow", repeated).put("lastFrame", lastStationFrame);
+            snapshot.put("_incident", evidence);
+        } catch (org.json.JSONException e) { Log.w(TAG, "Could not add incident evidence", e); }
+        return snapshot;
+    }
+
+    private String onlineInterruptionHint(JSONObject sample) {
+        int fault = sample.optInt("fault");
+        if (fault != 0) return "Станция сообщила о неисправности: " + faultNames(fault) + ".";
+        String state = sample.optString("state");
+        if ("error".equals(state) || state.equals(Prefs.str(this, Prefs.STATE_ERROR))) return "Станция сообщила статус ошибки.";
+        if ("wait_rfid".equals(state)) return "Станция ожидает карту RFID.";
+        if ("connect".equals(state) || "wait_charing".equals(state))
+            return "Станция видит подключённый автомобиль и сообщает ожидание; возможна пауза со стороны машины. Причина не установлена.";
+        return "Причина остановки по этому ответу не установлена.";
+    }
+
+    private void reportLinkLost(long lastReplyTick) {
+        boolean afterLow = currentDrop.linkLost(lastReplyTick) == CurrentDrop.Event.LINK_AFTER_LOW && firstLowSample != null;
+        offlineAfterLow = afterLow;
+        if (afterLow) {
+            if (sT0 != 0 && !sessionPaused) sInterruptions++;
+            if (sT0 != 0) sessionPaused = true;
+            alert("Станция не отвечает после падения тока",
+                    String.format(Locale.US, "Замерен ток %.1f А, затем более 20 секунд без ответа. "
+                            + "Потеря питания станции и потеря Wi-Fi по этим данным неразличимы.", firstLowSample.optDouble("amps")),
+                    "Current dropped, then charger lost connection", incidentSnapshot("link_after_low", null));
+            checkpoint();
+        } else {
+            firstLowSample = null;
+            alert("Станция не отвечает", "Более 20 секунд без телеметрии. Во время разрыва ток неизвестен. "
+                    + "Причина потери связи не установлена.", "Lost connection to the charger", incidentSnapshot("link_lost", null));
+        }
+        flowingSample = firstLowSample = null;
     }
 
     // ------------------------------------------------------------------ sessions
 
-    private void startSession(long now, long ctimeMs, double kwh) {
-        sT0 = ctimeMs > 0 ? now - ctimeMs : now;
-        sMinV = 1e9; sMaxV = 0; sMaxA = 0; sSumA = 0; sN = 0; sKwh = Double.isNaN(kwh) ? 0 : kwh;
-        Log.i(TAG, "SESSION start");
+    /** How this session began, judged from what the app saw and sent just before. */
+    private String guessSource(long now) {
+        if (!haveCurrent) return "зарядка уже шла при начале наблюдения";
+        if (lastStartCmd != null && now - lastStartCmdAt < 120000) return lastStartCmd;
+        return "причина начала не установлена";
     }
 
-    private void trackSession(double volts, double amps, double kwh) {
-        if (!Double.isNaN(volts) && volts > 50) { sMinV = Math.min(sMinV, volts); sMaxV = Math.max(sMaxV, volts); }
-        if (!Double.isNaN(amps)) { sMaxA = Math.max(sMaxA, amps); sSumA += amps; sN++; }
-        if (!Double.isNaN(kwh)) sKwh = Math.max(sKwh, kwh);
-    }
-
-    private void endSession(String reason) {
-        if (sT0 == 0) return;
-        long now = System.currentTimeMillis();
-        if (now - sT0 >= 60000) {
-            History.Session s = new History.Session();
-            s.t0 = sT0; s.t1 = now; s.kwh = sKwh;
-            s.minV = sMinV > 1e8 ? 0 : sMinV; s.maxV = sMaxV; s.maxA = sMaxA; s.avgA = sN > 0 ? sSumA / sN : 0;
-            s.reason = reason;
-            History.addSession(s);
-            Log.i(TAG, String.format(Locale.US, "SESSION end: %s %.2f kWh", reason, sKwh));
+    private void startSession(long now, long timer, double kwh, double volts, double kw) {
+        sessionId = UUID.randomUUID().toString();
+        SharedPreferences prefs = Prefs.get(this);
+        long entered = prefs.getLong(Prefs.CAR_ENTERED, 0);
+        if (Prefs.flag(this, Prefs.CAR_CONFIRMED) && prefs.getString(Prefs.CAR_SESSION, "").isEmpty()
+                && entered > 0 && now >= entered && now - entered < 86400000L) {
+            prefs.edit().putString(Prefs.CAR_SESSION, sessionId).apply();
         }
+        sStartKnown = haveCurrent && !wasCharging && timer <= 15000;
+        sT0 = timer > 0 && timer < 86400000L ? now - timer : now;
+        sObservedFrom = sObservedTo = now;
+        sGapMs = 0;
+        sInterruptions = 0;
+        dailyEnergy = new JSONObject();
+        sPlug = plugAt;
+        sSource = guessSource(now);
+        sMinV = Double.POSITIVE_INFINITY; sMaxV = 0; sMaxA = 0; sSumA = 0; sN = 0;
+        sPeakKw = Double.isFinite(kw) ? kw : 0;
+        sKwh = sUnknown = Double.isFinite(kwh) && kwh >= 0 ? kwh : 0;
+        sKwhDay = sKwhNight = sCostKnown = 0;
+        sLastKwh = kwh;
+        sEnergyAt = Double.isFinite(kwh) ? now : 0;
+        sLastPrice = Tariff.priceAt(this, now);
+        sStartV = sEndV = Double.isFinite(volts) && volts > 50 ? volts : 0;
+        sessionPaused = sessionHadGap = restoredSession = limitDone = false;
+        publishSession();
+        checkpoint();
+    }
+
+    private void trackSession(long now, double volts, double amps, double kwh, double kw) {
+        if (Double.isFinite(volts) && volts > 50) {
+            sMinV = Math.min(sMinV, volts);
+            sMaxV = Math.max(sMaxV, volts);
+            sEndV = volts;
+        }
+        if (Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD)) {
+            sMaxA = Math.max(sMaxA, amps); sSumA += amps; sN++;
+        }
+        if (Double.isFinite(kw)) sPeakKw = Math.max(sPeakKw, kw);
+        if (Double.isFinite(kwh) && kwh >= 0 && now > sEnergyAt) {
+            double delta = Double.isFinite(sLastKwh) ? ChargeLogic.energyDelta(sLastKwh, kwh) : kwh;
+            boolean night = Tariff.nightAt(this, now);
+            double price = Tariff.priceAt(this, now);
+            boolean known = ChargeLogic.canPriceInterval(sEnergyAt, now, sessionHadGap, kwh < sLastKwh,
+                    Tariff.nightAt(this, sEnergyAt), night, sLastPrice, price);
+            if (known) {
+                if (night) sKwhNight += delta; else sKwhDay += delta;
+                sCostKnown += delta * price;
+            } else sUnknown += delta;
+            if (Double.isFinite(sLastKwh) && kwh < sLastKwh) {
+                info("Счётчик энергии станции сбросился; начат новый участок учёта", null);
+            }
+            if (delta > 0 && sEnergyAt > 0 && now - sEnergyAt < OFFLINE_MS && !sessionHadGap && kwh >= sLastKwh) {
+                java.time.LocalDate previous = java.time.Instant.ofEpochMilli(sEnergyAt).atZone(Tariff.zone(this)).toLocalDate();
+                java.time.LocalDate current = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(this)).toLocalDate();
+                if (previous.equals(current)) addDailyEnergy(current.toString(), delta, known ? delta * price : 0);
+            }
+            sKwh += delta;
+            sLastKwh = kwh;
+            sEnergyAt = now;
+            sLastPrice = price;
+            sessionHadGap = false;
+        }
+        sObservedTo = now;
+        publishSession();
+    }
+
+    private void addDailyEnergy(String day, double amount, double cost) {
+        try {
+            JSONObject current = dailyEnergy.optJSONObject(day);
+            if (current == null) current = new JSONObject();
+            current.put("kwh", current.optDouble("kwh", 0) + amount);
+            current.put("cost", current.optDouble("cost", 0) + cost);
+            dailyEnergy.put(day, current);
+        } catch (org.json.JSONException e) { Log.e(TAG, "Cannot record daily charge total", e); }
+    }
+
+    private void publishSession() {
+        liveKwhTotal = sKwh; liveKwhDay = sKwhDay; liveKwhNight = sKwhNight;
+        liveKwhUnknown = sUnknown; liveCostKnown = sCostKnown; liveSource = sSource;
+        liveSessionId = sT0 == 0 ? "" : sessionId;
+        liveEnergyKnown = sT0 != 0 && Double.isFinite(sLastKwh);
+    }
+
+    private synchronized void checkpoint() {
+        if (sT0 == 0) return;
+        try {
+            JSONObject o = new JSONObject().put("id", sessionId).put("device", Prefs.str(this, Prefs.DEV_ID))
+                    .put("t0", sT0).put("plug", sPlug).put("from", sObservedFrom).put("to", sObservedTo)
+                    .put("gap", sGapMs).put("interruptions", sInterruptions).put("daily", dailyEnergy).put("energyAt", sEnergyAt).put("source", sSource)
+                    .put("startKnown", sStartKnown).put("paused", sessionPaused).put("limitDone", limitDone)
+                    .put("kwh", sKwh).put("day", sKwhDay).put("night", sKwhNight).put("unknown", sUnknown)
+                    .put("cost", sCostKnown).put("startV", sStartV).put("endV", sEndV).put("maxV", sMaxV)
+                    .put("sumA", sSumA).put("maxA", sMaxA).put("n", sN).put("peak", sPeakKw);
+            if (Double.isFinite(sLastKwh)) o.put("meter", sLastKwh);
+            if (Double.isFinite(sLastPrice)) o.put("price", sLastPrice);
+            if (Double.isFinite(sMinV)) o.put("minV", sMinV);
+            History.checkpointActive(o);
+            sCheckpointAt = System.currentTimeMillis();
+        } catch (org.json.JSONException e) { Log.e(TAG, "Cannot encode session checkpoint", e); }
+    }
+
+    private synchronized void restoreSession() {
+        if (!alive()) return;
+        JSONObject o = History.loadActive();
+        if (o == null || o.optLong("t0") <= 0) return;
+        sessionId = o.optString("id", UUID.randomUUID().toString());
+        sT0 = o.optLong("t0"); sPlug = o.optLong("plug");
+        sObservedFrom = o.optLong("from"); sObservedTo = o.optLong("to");
+        sGapMs = o.optLong("gap"); sInterruptions = o.optInt("interruptions");
+        dailyEnergy = o.optJSONObject("daily") == null ? new JSONObject() : o.optJSONObject("daily");
+        sEnergyAt = o.optLong("energyAt");
+        sSource = o.optString("source"); sStartKnown = o.optBoolean("startKnown");
+        sLastKwh = o.optDouble("meter"); sLastPrice = o.optDouble("price");
+        sKwh = o.optDouble("kwh", 0); sKwhDay = o.optDouble("day", 0); sKwhNight = o.optDouble("night", 0);
+        sUnknown = o.optDouble("unknown", 0); sCostKnown = o.optDouble("cost", 0);
+        sStartV = o.optDouble("startV", 0); sEndV = o.optDouble("endV", 0);
+        sMinV = o.optDouble("minV", Double.POSITIVE_INFINITY); sMaxV = o.optDouble("maxV", 0);
+        sSumA = o.optDouble("sumA", 0); sMaxA = o.optDouble("maxA", 0);
+        sN = o.optInt("n"); sPeakKw = o.optDouble("peak", 0);
+        sessionPaused = o.optBoolean("paused"); limitDone = o.optBoolean("limitDone");
+        restoredSession = sessionHadGap = true;
+        if (!Prefs.str(this, Prefs.DEV_ID).equals(o.optString("device"))) {
+            endSession("Изменилась станция; окончание неизвестно", false);
+        } else {
+            plugAt = sPlug;
+            publishSession();
+            Log.i(TAG, "Restored active charging session");
+        }
+    }
+
+    private void endSession(String reason, boolean endKnown) {
+        if (sT0 == 0) return;
+        History.Session session = new History.Session();
+        session.id = sessionId; session.plugAt = sPlug;
+        session.t0 = sT0; session.t1 = Math.max(sT0, endKnown ? System.currentTimeMillis() : sObservedTo);
+        session.observedFrom = sObservedFrom; session.observedTo = sObservedTo; session.gapMs = sGapMs;
+        session.startKnown = sStartKnown; session.endKnown = endKnown;
+        session.kwh = sKwh; session.kwhDay = sKwhDay; session.kwhNight = sKwhNight;
+        session.kwhUnknown = sUnknown; session.costKnown = sCostKnown;
+        session.interruptions = sInterruptions; session.daily = dailyEnergy;
+        session.minV = Double.isFinite(sMinV) ? sMinV : 0; session.maxV = sMaxV;
+        session.maxA = sMaxA; session.avgA = sN > 0 ? sSumA / sN : 0;
+        session.peakKw = sPeakKw; session.startV = sStartV; session.endV = sEndV;
+        session.setA = Math.max(0, currentSetpoint());
+        session.pDay = Tariff.dayPrice(this); session.pNight = Tariff.nightPrice(this);
+        session.source = sSource; session.reason = reason;
+        History.addSession(session);
+        currentDrop.clear();
+        flowingSample = firstLowSample = null;
         sT0 = 0;
+        departureWarned = false;
+        sKwh = sKwhDay = sKwhNight = sUnknown = sCostKnown = 0;
+        sSource = "";
+        publishSession();
         sagActive = false;
         sagSince = okSince = 0;
-        limitDone = false;
+        sessionPaused = sessionHadGap = restoredSession = limitDone = false;
     }
 
     // ------------------------------------------------------------------ warnings (voltage, temperature, plugged but idle)
 
     private void checkWarnings(long now, double volts, double tempC, String state) {
         if (!Double.isNaN(volts) && volts > 50) {
-            double lo = Prefs.num(this, Prefs.LOW_V), hi = Prefs.num(this, Prefs.HIGH_V);
-            if (lo > 0) {
-                if (volts < lo && !lowVActive) {
-                    lowVActive = true;
-                    alert("⚠ Низкое напряжение сети", String.format(Locale.US, "%.0f В (предупреждение ниже %.0f В). Защита зарядки может отключить её.", volts, lo), "Low voltage");
-                } else if (volts > lo + 5) lowVActive = false;
-            }
+            // Low voltage is routine on this line (owner decision 2026-11-30): no alert.
+            double hi = Prefs.num(this, Prefs.HIGH_V);
             if (hi > 0) {
                 if (volts > hi && !highVActive) {
                     highVActive = true;
@@ -495,7 +793,8 @@ public class MonitorService extends Service implements Runnable {
             } else if (tempC < tmax - 5) tempActive = false;
         }
         double pm = Prefs.num(this, Prefs.PLUGGED_MIN);
-        boolean idlePlugged = "connect".equals(state) || "wait_charing".equals(state);
+        boolean idlePlugged = ("connect".equals(state) || "wait_charing".equals(state))
+                && !Prefs.flag(this, Prefs.MANUAL_HOLD) && !plannedWait(now);
         if (pm > 0 && idlePlugged) {
             if (pluggedSince == 0) pluggedSince = now;
             if (!pluggedAlerted && now - pluggedSince >= pm * 60000) {
@@ -513,118 +812,228 @@ public class MonitorService extends Service implements Runnable {
     private int currentSetpoint() {
         int[] spec = currentSpec();
         if (spec == null) return -1;
-        return (int) dbl(dps.get(String.valueOf(spec[0])), -1);
+        double amps = telemetry.number(String.valueOf(spec[0]), 1, System.currentTimeMillis());
+        return Double.isFinite(amps) ? (int) amps : -1;
     }
 
-    private String setCurrent(int amps, String label) {
-        int[] spec = currentSpec();
-        if (spec == null) return "Неизвестный тип зарядки";
-        return command(this, label, String.valueOf(spec[0]), Integer.valueOf(amps));
+    private boolean hasPendingOperation() {
+        if (!verifying.isEmpty()) return true;
+        return !cmdQueue.isEmpty();
     }
 
     private void runAutomations(long now, double volts, double amps, double kwh) {
-        boolean charging = !Double.isNaN(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
-
-        // 1. grid sag protection: lower the current while the voltage is low, restore it when the grid recovers
-        if (Prefs.flag(this, Prefs.AUTO_SAG) && charging && !Double.isNaN(volts) && volts > 50) {
-            double sagV = Prefs.num(this, Prefs.SAG_V);
-            int sagA = (int) Prefs.num(this, Prefs.SAG_A);
-            if (!sagActive) {
-                if (volts < sagV) {
-                    if (sagSince == 0) sagSince = now;
-                    if (now - sagSince >= 10000) {
-                        int now_a = currentSetpoint();
-                        if (now_a > sagA) {
-                            String err = setCurrent(sagA, "Защита от просадки: ток " + sagA + " А");
-                            if (err == null) {
-                                sagRestoreA = now_a;
-                                sagActive = true;
-                                info(String.format(Locale.US, "🛡 Напряжение %.0f В — ток снижен до %d А", volts, sagA), null);
-                            }
-                        }
-                        sagSince = 0;
-                    }
-                } else sagSince = 0;
-            } else {
-                if (volts > sagV + 8) {
-                    if (okSince == 0) okSince = now;
-                    if (now - okSince >= 60000) {
-                        String err = setCurrent(sagRestoreA, "Сеть восстановилась: ток " + sagRestoreA + " А");
-                        if (err == null) {
-                            sagActive = false;
-                            info("🛡 Напряжение в норме — ток возвращён до " + sagRestoreA + " А", null);
-                        }
-                        okSince = 0;
-                    }
-                } else okSince = 0;
-            }
+        double threshold = Prefs.num(this, Prefs.THRESHOLD);
+        boolean charging = Double.isFinite(amps) && amps >= threshold;
+        if (manualCurrentChanged) {
+            manualCurrentChanged = false;
+            sagCommandId = "";
+            sagActive = false;
+            sagRestoreA = 0;
+            sagSince = okSince = 0;
+        }
+        checkDeparture(now, kwh, charging);
+        if (observationOnly || !charging || SystemClock.elapsedRealtime() < manualPriorityUntil) {
+            sagSince = okSince = 0;
+            return;
         }
 
-        // 2. stop at an energy limit or at the estimated target battery percentage
-        if (charging && !limitDone && !Double.isNaN(kwh)) {
-            double lim = Prefs.num(this, Prefs.AUTO_KWH);
-            boolean hit = lim > 0 && kwh >= lim;
-            String why = String.format(Locale.US, "лимит %.1f кВт·ч", lim);
-            if (!hit && Prefs.flag(this, Prefs.AUTO_PCT)) {
-                double est = estimatePercent(this, kwh);
-                double target = Prefs.num(this, Prefs.TARGET_PCT);
-                if (est >= target) { hit = true; why = String.format(Locale.US, "цель %.0f %% (оценка %.0f %%)", target, est); }
-            }
-            if (hit) {
-                limitDone = true;
-                String err = command(this, "Остановка: " + why, "124", "CloseCharging");
-                info("🔋 Достигнуто: " + why + (err == null ? " — останавливаю зарядку" : " — не удалось остановить: " + err), null);
-            }
-        }
-
-        // 3. daily schedule: start / stop at fixed times
-        if (Prefs.flag(this, Prefs.SCHED_ON)) {
-            Calendar cal = Calendar.getInstance();
-            int key = cal.get(Calendar.DAY_OF_YEAR) * 1440 + cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-            String hhmm = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
-            if (key != lastSchedKey) {
-                if (hhmm.equals(Prefs.str(this, Prefs.SCHED_START).trim())) {
-                    lastSchedKey = key;
-                    String err = command(this, "Расписание: запуск зарядки", "124", "OpenCharging");
-                    info("⏰ Расписание: запуск зарядки" + (err == null ? "" : " — " + err), null);
-                } else if (hhmm.equals(Prefs.str(this, Prefs.SCHED_STOP).trim())) {
-                    lastSchedKey = key;
-                    String err = command(this, "Расписание: остановка зарядки", "124", "CloseCharging");
-                    info("⏰ Расписание: остановка зарядки" + (err == null ? "" : " — " + err), null);
+        double limit = Prefs.num(this, Prefs.AUTO_KWH);
+        double target = Prefs.num(this, Prefs.TARGET_PCT);
+        boolean energyReached = Double.isFinite(kwh) && limit > 0 && kwh >= limit;
+        boolean targetReached = Prefs.flag(this, Prefs.AUTO_PCT) && target > 0 && target <= 100
+                && estimatePercent(this, kwh) >= target;
+        if (energyReached || targetReached) {
+            if (!limitDone && !hasPendingOperation() && SystemClock.elapsedRealtime() - automationAttemptAt > VERIFY_MS) {
+                automationAttemptAt = SystemClock.elapsedRealtime();
+                String label = energyReached ? "Остановка по лимиту энергии" : "Остановка по оценке заряда";
+                String error = enqueue(this, label, "124", "CloseCharging", true);
+                if (error != null) {
+                    info(label + " недоступна: " + error, null);
+                    limitDone = true; // advise once for this session; restart requires explicit user action
                 }
+            }
+            return;
+        }
+
+        if (!Prefs.flag(this, Prefs.AUTO_SAG) || !Double.isFinite(volts) || volts <= 50 || faultBits != 0 || errorActive) {
+            sagSince = okSince = 0;
+            if (!Prefs.flag(this, Prefs.AUTO_SAG)) sagActive = false;
+            return;
+        }
+        double low = Prefs.num(this, Prefs.SAG_V);
+        int reduced = (int) Prefs.num(this, Prefs.SAG_A);
+        int set = currentSetpoint();
+        if (sagActive && set != sagAppliedA) {
+            // A lower setting from another controller or the user wins.
+            sagActive = false; sagSince = okSince = 0;
+        }
+        if (!sagActive) {
+            if (volts >= low || set <= reduced) { sagSince = 0; return; }
+            if (sagSince == 0) sagSince = now;
+            if (now - sagSince >= 10000 && !hasPendingOperation() && sagCommandId.isEmpty()) {
+                sagRestoreA = set; sagAppliedA = reduced;
+                requestSag(reduced, false);
+                sagSince = now;
+            }
+        } else {
+            if (volts <= low + 8) { okSince = 0; return; }
+            if (okSince == 0) okSince = now;
+            if (now - okSince >= 60000 && !hasPendingOperation() && sagCommandId.isEmpty()) {
+                requestSag(sagRestoreA, true);
+                okSince = now;
             }
         }
     }
 
-    /** Estimated battery % from the energy the charger delivered: start % + kWh * efficiency / capacity. */
+    private void requestSag(int amps, boolean restore) {
+        int[] spec = currentSpec();
+        if (spec == null) return;
+        String label = restore ? "Восстановление тока после просадки" : "Снижение тока при просадке";
+        String error = enqueue(this, label, String.valueOf(spec[0]), amps, true);
+        if (error != null) { info(label + ": " + error, null); return; }
+        CommandResult queued = lastCommand;
+        if (queued != null && queued.label.equals(label)) sagCommandId = queued.id;
+        restoringSag = restore;
+    }
+
+    private boolean plannedWait(long now) {
+        if (!Prefs.flag(this, Prefs.SCHED_ON)) return false;
+        java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(this));
+        return !ChargeLogic.inWindow(t.getHour() * 60 + t.getMinute(),
+                ChargeLogic.minutes(Prefs.str(this, Prefs.SCHED_START)), ChargeLogic.minutes(Prefs.str(this, Prefs.SCHED_STOP)));
+    }
+
+    private void scheduleTick(long now) {
+        if (!alive() || observationOnly) return;
+        long minute = now / 60000;
+        if (lastScheduleTick == minute) return;
+        SharedPreferences prefs = Prefs.get(this);
+        long previous = prefs.getLong("schedule_observed_minute", minute);
+        long from = previous > minute ? minute : Math.max(previous + 1, minute - 1440);
+        lastScheduleTick = minute;
+        prefs.edit().putLong("schedule_observed_minute", minute).apply();
+        if (!Prefs.flag(this, Prefs.SCHED_ON)) return;
+        int start = ChargeLogic.minutes(Prefs.str(this, Prefs.SCHED_START));
+        int stop = ChargeLogic.minutes(Prefs.str(this, Prefs.SCHED_STOP));
+        if (start < 0 || stop < 0 || start == stop) return;
+        for (long slot = from; slot <= minute; slot++) {
+            java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(slot * 60000).atZone(Tariff.zone(this));
+            int m = t.getHour() * 60 + t.getMinute();
+            if (m != start && m != stop) continue;
+            boolean open = m == start;
+            String key = open ? "schedule_last_start" : "schedule_last_stop";
+            String day = t.toLocalDate().toString();
+            if (day.equals(prefs.getString(key, ""))) continue; // also handles repeated local hour at DST
+            prefs.edit().putString(key, day).apply();
+            String label = open ? "Расписание: запуск" : "Расписание: остановка";
+            if (slot < minute || !connected || !telemetry.isFresh(now)) {
+                info(label + " пропущен — мониторинг или связь были недоступны", null);
+                continue;
+            }
+            double amps = telemetry.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), now);
+            if (!Double.isFinite(amps)) { info(label + " пропущен: нет свежего тока", null); continue; }
+            boolean charging = amps >= Prefs.num(this, Prefs.THRESHOLD);
+            if ((open && charging) || (!open && !charging)) continue;
+            String error = hasPendingOperation() || SystemClock.elapsedRealtime() < manualPriorityUntil
+                    ? "ожидается предыдущая команда" : enqueue(this, label, "124", open ? "OpenCharging" : "CloseCharging", true);
+            if (error != null) info(label + " пропущен: " + error, null);
+        }
+    }
+
+    static long nextDeparture(Context c, long now) {
+        int minutes = ChargeLogic.minutes(Prefs.str(c, Prefs.DEPARTURE).trim());
+        if (minutes < 0) return 0;
+        java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(c));
+        java.time.ZonedDateTime departure = t.toLocalDate().atTime(minutes / 60, minutes % 60).atZone(t.getZone());
+        if (!departure.isAfter(t)) departure = departure.plusDays(1);
+        return departure.toInstant().toEpochMilli();
+    }
+
+    static double hoursToTarget(Context c, double energy, double power) {
+        double soc = estimatePercent(c, energy);
+        double target = Prefs.num(c, Prefs.TARGET_PCT);
+        if (!Double.isFinite(soc) || target <= 0 || target > 100 || !(power > .2)) return Double.NaN;
+        return Math.max(0, target - soc) * Prefs.num(c, Prefs.CAR_KWH) / Prefs.num(c, Prefs.EFF) / power;
+    }
+
+    private void checkDeparture(long now, double energy, boolean charging) {
+        long departure = nextDeparture(this, now);
+        double hours = hoursToTarget(this, energy, telemetry.number("109", 10, now));
+        if (!charging || departure == 0 || !Double.isFinite(hours)) return;
+        boolean late = hours * 3600000 > departure - now;
+        if (late && !departureWarned) {
+            departureWarned = true;
+            info("При текущей мощности цель к выезду может быть не достигнута", "Target may not be reached before departure");
+        } else if (!late) departureWarned = false;
+    }
+
     static double estimatePercent(Context c, double kwhDelivered) {
-        double cap = Prefs.num(c, Prefs.CAR_KWH);
-        if (cap <= 0) return Double.NaN;
-        return Prefs.num(c, Prefs.START_PCT) + kwhDelivered * (Prefs.num(c, Prefs.EFF) / 100.0) / cap * 100.0;
+        if (!Prefs.flag(c, Prefs.CAR_CONFIRMED) || !liveEnergyKnown || liveSessionId.isEmpty()
+                || !liveSessionId.equals(Prefs.str(c, Prefs.CAR_SESSION))) return Double.NaN;
+        return ChargeLogic.estimate(Prefs.num(c, Prefs.START_PCT), kwhDelivered,
+                Prefs.num(c, Prefs.CAR_KWH), Prefs.num(c, Prefs.EFF));
     }
 
     // ------------------------------------------------------------------ command verification
 
-    private void checkVerification(long now) {
-        for (Iterator<Object[]> it = verifying.iterator(); it.hasNext(); ) {
-            Object[] v = it.next();
-            JSONObject want = (JSONObject) v[1];
-            boolean all = true;
-            Iterator<String> ks = want.keys();
-            while (ks.hasNext()) {
-                String k = ks.next();
-                Object have = dps.get(k);
-                String w = String.valueOf(want.opt(k));
-                if (have == null || !String.valueOf(have).equals(w)) all = false;
-            }
-            if (all) {
-                note("✅ Выполнено: " + v[0]);
+    private void checkVerification(long tick) {
+        for (Iterator<Cmd> it = verifying.iterator(); it.hasNext();) {
+            Cmd cmd = it.next();
+            if (tick >= cmd.deadline) {
+                result(cmd, CommandResult.Status.UNKNOWN, "Станция не подтвердила результат вовремя");
                 it.remove();
-            } else if (now > ((Long) v[2]).longValue()) {
-                it.remove();
-                note("⚠ Не подтверждено зарядкой: " + v[0]);
+                continue;
             }
+            TelemetrySnapshot snapshot = telemetry;
+            if (snapshot.receivedAt <= cmd.sentAt) continue;
+            if ("124".equals(cmd.dp)) {
+                String currentDp = Prefs.str(this, Prefs.DP_CURRENT);
+                String stateDp = Prefs.str(this, Prefs.DP_STATE);
+                long now = snapshot.receivedAt;
+                if (snapshot.observedAt.getOrDefault(currentDp, 0L) <= cmd.sentAt) continue;
+                double amps = snapshot.number(currentDp, Prefs.num(this, Prefs.CURRENT_SCALE), now);
+                if (!Double.isFinite(amps)) continue;
+                boolean open = "OpenCharging".equals(cmd.value);
+                boolean echoed = snapshot.observedAt.getOrDefault(cmd.dp, 0L) > cmd.sentAt
+                        && cmd.value.equals(snapshot.values.get(cmd.dp));
+                boolean chargingState = snapshot.observedAt.getOrDefault(stateDp, 0L) > cmd.sentAt
+                        && "charing".equals(snapshot.values.get(stateDp));
+                if (!ChargeLogic.operationObserved(open, cmd.acknowledged || echoed,
+                        amps, Prefs.num(this, Prefs.THRESHOLD), chargingState)) continue;
+                if (!cmd.automatic) {
+                    SharedPreferences.Editor edit = Prefs.get(this).edit()
+                            .putString(Prefs.CONTROL_VERIFIED + (open ? "_start" : "_stop"), "1");
+                    if (open) edit.putString(Prefs.MANUAL_HOLD, "0");
+                    edit.apply();
+                }
+                if (!open) {
+                    confirmedStopAt = now;
+                    confirmedStopReason = cmd.automatic ? cmd.label : "Остановлена пользователем";
+                    if (cmd.automatic && cmd.label.startsWith("Остановка по")) {
+                        limitDone = true;
+                        Prefs.get(this).edit().putString(Prefs.MANUAL_HOLD, "1").apply();
+                    }
+                }
+                result(cmd, CommandResult.Status.CONFIRMED, open ? "Станция подаёт ток" : "Подача тока остановилась");
+            } else {
+                if (snapshot.observedAt.getOrDefault(cmd.dp, 0L) <= cmd.sentAt
+                        || !String.valueOf(cmd.value).equals(String.valueOf(snapshot.values.get(cmd.dp)))) continue;
+                result(cmd, CommandResult.Status.CONFIRMED, "Новое значение прочитано со станции");
+            }
+            it.remove();
         }
+    }
+
+    private void result(Cmd cmd, CommandResult.Status status, String detail) {
+        lastCommand = new CommandResult(cmd.id, cmd.label, status, detail, !cmd.automatic);
+        note(cmd.label + " · " + detail);
+        if (cmd.id.equals(sagCommandId) && (status == CommandResult.Status.REJECTED
+                || status == CommandResult.Status.UNKNOWN || status == CommandResult.Status.CONFIRMED)) {
+            if (status == CommandResult.Status.CONFIRMED) sagActive = !restoringSag && !manualCurrentChanged;
+            sagCommandId = "";
+        }
+        if (cmd.automatic && cmd.label.startsWith("Остановка по") &&
+                (status == CommandResult.Status.REJECTED || status == CommandResult.Status.UNKNOWN)) limitDone = true;
     }
 
     // ------------------------------------------------------------------ notifications
@@ -636,16 +1045,21 @@ public class MonitorService extends Service implements Runnable {
         nm.deleteNotificationChannel("alert_v2");
         nm.deleteNotificationChannel("alert_v3");
         // Sound is produced by Sound.java (voice or looping melody) so it can be switched off; the channel only pops up and vibrates.
-        NotificationChannel a = new NotificationChannel(CH_ALERT, "Сбой зарядки", NotificationManager.IMPORTANCE_HIGH);
+        boolean dnd = nm.isNotificationPolicyAccessGranted();
+        // DND bypass can only be set when a channel is created, so the bypassing channel has its own id.
+        NotificationChannel a = new NotificationChannel(dnd ? CH_ALERT_DND : CH_ALERT_PLAIN, "Сбой зарядки", NotificationManager.IMPORTANCE_HIGH);
         a.setSound(null, null);
         a.enableVibration(true);
         a.setVibrationPattern(new long[]{0, 800, 300, 800, 300, 800});
         a.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        if (dnd) a.setBypassDnd(true);
         nm.createNotificationChannel(a);
+        if (dnd) nm.deleteNotificationChannel(CH_ALERT_PLAIN);
     }
 
     private PendingIntent openApp() {
         Intent i = new Intent(this, MainActivity.class);
+        i.setAction(ACTION_OPEN_NOW);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -659,12 +1073,13 @@ public class MonitorService extends Service implements Runnable {
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(openApp())
-                .addAction(new Notification.Action.Builder(null, "Стоп", stopPi).build())
+                .addAction(new Notification.Action.Builder(null, "Остановить мониторинг", stopPi).build())
                 .build();
     }
 
     private void setStatus(String s) {
-        if (!s.equals(lastStatus)) Log.i(TAG, "STATUS " + s);
+        if (!alive() || s.equals(lastStatus)) return;
+        Log.i(TAG, "STATUS " + s);
         lastStatus = s;
         getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification(s));
     }
@@ -678,12 +1093,16 @@ public class MonitorService extends Service implements Runnable {
 
     /** A problem: loud notification, then either the spoken phrase (once) or the looping melody; also to Telegram if set up. */
     private void alert(String title, String text, String phrase) {
+        alert(title, text, phrase, new JSONObject(dps));
+    }
+
+    private void alert(String title, String text, String phrase, JSONObject evidence) {
         Log.w(TAG, "ALERT " + title + " | " + text);
         lastEvent = time() + "  " + title;
-        History.event(System.currentTimeMillis(), "alert", title, text, new JSONObject(dps).toString());
+        History.event(System.currentTimeMillis(), "alert", title, text, evidence.toString());
         Intent silence = new Intent(this, MonitorService.class).setAction(ACTION_SILENCE);
         PendingIntent silencePi = PendingIntent.getService(this, 2, silence, PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, CH_ALERT)
+        Notification n = new Notification.Builder(this, alertChannel(this))
                 .setSmallIcon(android.R.drawable.stat_sys_warning)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -725,6 +1144,6 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private static void sleep(long ms) {
-        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
     }
 }
