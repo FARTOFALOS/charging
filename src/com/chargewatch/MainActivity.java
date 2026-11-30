@@ -417,12 +417,17 @@ public class MainActivity extends Activity {
         });
         // Main action and monitoring switch share one row so the Pult fits without scrolling.
         LinearLayout actions = hbox();
-        homeAction.setTextSize(14);
+        homeAction.setTextSize(13);
+        homeAction.setSingleLine(true);
+        homeAction.setPadding(dp(4), 0, dp(4), 0);
+        homeAction.setMinWidth(0); homeAction.setMinimumWidth(0);
         actions.addView(homeAction, new LinearLayout.LayoutParams(0, dp(46), 1));
         toggleBtn = pill("Включить мониторинг", CARD2, TXT);
         toggleBtn.setOnClickListener(v -> onToggle());
         toggleBtn.setTextSize(13);
         toggleBtn.setSingleLine(true);
+        toggleBtn.setPadding(dp(6), 0, dp(6), 0);
+        toggleBtn.setMinWidth(0); toggleBtn.setMinimumWidth(0);
         LinearLayout.LayoutParams tgl = new LinearLayout.LayoutParams(0, dp(46), 1);
         tgl.leftMargin = dp(8);
         actions.addView(toggleBtn, tgl);
@@ -913,7 +918,7 @@ public class MainActivity extends Activity {
                 controllable, spec, now);
         silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
         toggleBtn.setVisibility(running ? View.VISIBLE : View.GONE);
-        toggleBtn.setText("Выключить мониторинг");
+        toggleBtn.setText("Выкл. мониторинг");
         if (!History.storageError().isEmpty()) hEvent.setText(History.storageError());
         else if (now - onOffAt >= 10000) { onOffAt = now; hEvent.setText(lastOnOff(now)); }
     }
