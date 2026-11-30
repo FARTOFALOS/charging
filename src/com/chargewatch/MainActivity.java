@@ -56,16 +56,17 @@ import java.util.Map;
 public class MainActivity extends Activity {
     static final int BG = 0xFF090D16, CARD = 0xFF121A28, CARD2 = 0xFF1C2A3D, TXT = 0xFFF4F7FF, MUTED = 0xFFA2AFC2,
             GREEN = 0xFF70E9BE, AMBER = 0xFFF3BC80, RED = 0xFFFF788E, YELLOW = 0xFF9BC5FF, BLUE = 0xFF9BC5FF, GREY = 0xFF54677F;
-    static final String[] TAB_NAME = {"Сейчас", "История", "Сценарии", "Ещё"};
-    static final int[] NAV_PANELS = {0, 3, 1, 4};
+    static final String[] TAB_NAME = {"Пульт", "Графики", "История", "Деньги", "Ещё"};
+    static final int[] NAV_PANELS = {0, 2, 5, 3, 4};
+    static final int[] NAV_ICONS = {0, 4, 5, 6, 3};
     /** Settings a debug/provisioning intent may set (never automations, limits or Telegram). */
     static final String[] EXTRA_KEYS = {Prefs.IP, Prefs.DEV_ID, Prefs.VERSION, Prefs.DP_CURRENT, Prefs.CURRENT_SCALE,
             Prefs.THRESHOLD, Prefs.DP_STATE, Prefs.STATE_ERROR, Prefs.DP_VOLTAGE, Prefs.DP_FAULT, Prefs.ALARM_MODE};
 
     private final Handler h = new Handler(Looper.getMainLooper());
-    private final FrameLayout[] panels = new FrameLayout[5];
-    private final TextView[] tabViews = new TextView[4];
-    private final Widgets.NavIcon[] navIcons = new Widgets.NavIcon[4];
+    private final FrameLayout[] panels = new FrameLayout[6];
+    private final TextView[] tabViews = new TextView[5];
+    private final Widgets.NavIcon[] navIcons = new Widgets.NavIcon[5];
     private boolean resumed;
     private static final int REQ_EXPORT_BACKUP = 4094;
     private TextView connectionText, hCurrent, hEvent, hCommand, hCost;
@@ -165,6 +166,7 @@ public class MainActivity extends Activity {
         buildChart(content);
         buildStats(content);
         buildMore(content);
+        buildLog(content);
 
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
@@ -173,16 +175,16 @@ public class MainActivity extends Activity {
         View navRule = new View(this);
         navRule.setBackgroundColor(0xFF1C293A);
         root.addView(navRule, new LinearLayout.LayoutParams(-1, dp(1)));
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             final int idx = i;
             TextView t = tv(TAB_NAME[i], 11, MUTED, true);
             t.setGravity(Gravity.CENTER);
             t.setPadding(dp(2), dp(7), dp(2), dp(7));
-            navIcons[i] = new Widgets.NavIcon(i, dp(22), MUTED);
+            navIcons[i] = new Widgets.NavIcon(NAV_ICONS[i], dp(22), MUTED);
             t.setCompoundDrawables(null, navIcons[i], null, null);
             t.setCompoundDrawablePadding(dp(5));
             t.setContentDescription(TAB_NAME[i]);
-            t.setOnClickListener(v -> { if (idx == 3) moreSub = 2; showTab(NAV_PANELS[idx]); });
+            t.setOnClickListener(v -> showTab(NAV_PANELS[idx]));
             tabViews[i] = t;
             nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         }
@@ -231,6 +233,7 @@ public class MainActivity extends Activity {
                 if (tab == 1) refreshControl();
                 if (tab == 2) refreshChart();
                 if (tab == 3 && System.currentTimeMillis() - statsAt >= 10000) refreshStats();
+                if (tab == 5) refreshLog();
                 if (tab == 4) {
                     if (moreSub == 0) refreshEvents(false);
                     if (moreSub == 1) refreshData();
@@ -246,7 +249,7 @@ public class MainActivity extends Activity {
         if (i < 0 || i >= panels.length) i = 0;
         tab = i;
         for (int k = 0; k < panels.length; k++) panels[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
-        int nav = i == 0 ? 0 : i == 1 ? 2 : i == 4 && moreSub != 0 ? 3 : 1;
+        int nav = i == 0 ? 0 : i == 2 ? 1 : i == 5 ? 2 : i == 3 ? 3 : 4;
         for (int k = 0; k < tabViews.length; k++) {
             tabViews[k].setTextColor(k == nav ? BLUE : MUTED);
             tabViews[k].setBackground(new RippleDrawable(ColorStateList.valueOf(0x229BC5FF),
@@ -260,6 +263,7 @@ public class MainActivity extends Activity {
         if (i == 2) refreshChart();
         if (i == 3) refreshStats();
         if (i == 4) showMore(moreSub);
+        if (i == 5) { logAt = 0; refreshLog(); }
     }
 
     private void historyTabs(LinearLayout parent, int selected) {
@@ -333,7 +337,7 @@ public class MainActivity extends Activity {
         panelCard.setPadding(dp(16), dp(14), dp(16), dp(14));
         panelCard.setBackground(round(0xFF0D121B, 22));
         nowPanel = new Pult.NowPanel(this);
-        nowPanel.setOnPick(i -> { if (trend != null) { trend.setMetric(i); styleMetricChips(); trendAt = 0; } showTab(2); });
+        nowPanel.setOnPick(i -> { if (bigTrend != null) { bigTrend.setMetric(i); bigAt = 0; styleBigChips(); } showTab(2); });
         panelCard.addView(nowPanel, new LinearLayout.LayoutParams(-1, -2));
         box.addView(panelCard, lp(-1, -2, 0, 0, 0, 10));
 
@@ -786,6 +790,538 @@ public class MainActivity extends Activity {
         hEvent.setText(History.storageError().isEmpty() ? (MonitorService.lastEvent.isEmpty() ? "Событий пока нет" : MonitorService.lastEvent) : History.storageError());
     }
 
+    // ================================================================== redesigned tabs
+
+    private static final int PANEL_BG = 0xFF0D121B;
+
+    private LinearLayout darkCard(LinearLayout parent) {
+        LinearLayout c = vbox();
+        c.setPadding(dp(12), dp(12), dp(12), dp(12));
+        c.setBackground(round(PANEL_BG, 22));
+        parent.addView(c, lp(-1, -2, 0, 0, 0, 10));
+        return c;
+    }
+
+    private void styleChips(TextView[] chips, int selected, int color) {
+        for (int i = 0; i < chips.length; i++) {
+            if (chips[i] == null) continue;
+            boolean on = i == selected;
+            chips[i].setTextColor(on ? color : MUTED);
+            chips[i].setBackground(round(on ? (color & 0x00FFFFFF) | 0x29000000 : 0x00000000, 14));
+        }
+    }
+
+    private TextView[] chipRow(LinearLayout parent, String[] names, int heightDp, View.OnClickListener[] actions) {
+        LinearLayout row = hbox();
+        TextView[] out = new TextView[names.length];
+        for (int i = 0; i < names.length; i++) {
+            TextView c = chip(names[i]);
+            c.setOnClickListener(actions[i]);
+            out[i] = c;
+            row.addView(c, new LinearLayout.LayoutParams(0, dp(heightDp), 1));
+        }
+        parent.addView(row, lp(-1, -2, 0, 0, 0, 6));
+        return out;
+    }
+
+    private EditText numberInput(int value, java.util.function.IntConsumer onValue) {
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        e.setText(String.valueOf(value));
+        e.setTextColor(TXT);
+        e.setTextSize(15);
+        e.setGravity(Gravity.CENTER);
+        e.setBackground(round(0xFF060A10, 10));
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                try { int v = Integer.parseInt(s.toString().trim()); if (v > 0) onValue.accept(Math.min(999, v)); }
+                catch (NumberFormatException ignored) { }
+            }
+        });
+        return e;
+    }
+
+    private static String hhmmss(long t) { return new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(t)); }
+    private static String hhmm(long t) { return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(t)); }
+    private static String hoursMin(long ms) {
+        long m = Math.round(ms / 60000.0);
+        return m < 60 ? m + " мин" : m / 60 + " ч " + String.format(Locale.US, "%02d", m % 60) + " мин";
+    }
+
+    // ------------------------------------------------------------------ Графики (top of panel 2)
+
+    private Pult.TrendChart bigTrend;
+    private TextView[] bigMetric, bigTf, bigUnit;
+    private LinearLayout bigCustomRow, bigEvents;
+    private EditText bigCustomInput;
+    private int bigTfSel = 4, bigCustom = 45;
+    private boolean bigCustomH;
+    private long bigAt, bigCursorAt = -1;
+
+    private void buildChartTop(LinearLayout box) {
+        box.addView(tv("Графики", 20, TXT, true), lp(-1, -2, 4, 4, 4, 10));
+        LinearLayout c = darkCard(box);
+        View.OnClickListener[] ma = new View.OnClickListener[3];
+        for (int i = 0; i < 3; i++) { final int m = i; ma[i] = v -> { bigTrend.setMetric(m); styleBigChips(); bigAt = 0; refreshChartTop(); }; }
+        bigMetric = chipRow(c, new String[]{"Ток", "Сеть", "кВт"}, 34, ma);
+        String[] tfNames = {"15м", "1ч", "6ч", "24ч", "Сессия", "Своё"};
+        View.OnClickListener[] ta = new View.OnClickListener[6];
+        for (int i = 0; i < 6; i++) { final int k = i; ta[i] = v -> { bigTfSel = k; bigCursorAt = -1; bigCustomRow.setVisibility(k == 5 ? View.VISIBLE : View.GONE); styleBigChips(); bigAt = 0; refreshChartTop(); }; }
+        bigTf = chipRow(c, tfNames, 32, ta);
+        bigCustomRow = hbox();
+        bigCustomRow.setGravity(Gravity.CENTER_VERTICAL);
+        bigCustomRow.addView(tv("Последние", 12, MUTED, true));
+        bigCustomInput = numberInput(bigCustom, v -> { bigCustom = v; bigAt = 0; styleBigChips(); refreshChartTop(); });
+        bigCustomInput.setContentDescription("Длина периода графика");
+        bigCustomRow.addView(bigCustomInput, lp(dp(72), dp(36), 8, 0, 8, 0));
+        bigUnit = new TextView[2];
+        String[] un = {"мин", "ч"};
+        for (int i = 0; i < 2; i++) {
+            final boolean h = i == 1;
+            bigUnit[i] = chip(un[i]);
+            bigUnit[i].setOnClickListener(v -> { bigCustomH = h; bigAt = 0; styleBigChips(); refreshChartTop(); });
+            bigCustomRow.addView(bigUnit[i], new LinearLayout.LayoutParams(dp(52), dp(32)));
+        }
+        bigCustomRow.setVisibility(View.GONE);
+        c.addView(bigCustomRow, lp(-1, -2, 0, 0, 0, 6));
+        bigTrend = new Pult.TrendChart(this);
+        c.addView(bigTrend);
+        LinearLayout ev = darkCard(box);
+        ev.addView(tv("События в окне", 14, TXT, true));
+        ev.addView(tv("Коснитесь события — курсор графика перейдёт к нему.", 12, MUTED, false), lp(-1, -2, 0, 2, 0, 6));
+        bigEvents = vbox();
+        ev.addView(bigEvents);
+        box.addView(tv("Подробно: свечи", 16, TXT, true), lp(-1, -2, 4, 8, 4, 8));
+        styleBigChips();
+    }
+
+    private void styleBigChips() {
+        int[] colors = {PULT_CYAN, 0xFFB9A2FF, 0xFFE2E8F2};
+        int m = bigTrend == null ? 0 : bigTrend.metric();
+        styleChips(bigMetric, m, colors[m]);
+        if (bigTf != null) bigTf[5].setText(bigTfSel == 5 ? bigCustom + (bigCustomH ? "ч" : "м") : "Своё");
+        styleChips(bigTf, bigTfSel, PULT_CYAN);
+        styleChips(bigUnit, bigCustomH ? 1 : 0, PULT_CYAN);
+    }
+
+    private long bigSpan(long now) {
+        switch (bigTfSel) {
+            case 0: return 15 * 60000L;
+            case 1: return 3600000L;
+            case 2: return 6 * 3600000L;
+            case 3: return 24 * 3600000L;
+            case 5: return Math.max(60000L, Math.min(72 * 3600000L, bigCustom * (bigCustomH ? 3600000L : 60000L)));
+            default: { long s = sessionMs(now); return s > 0 ? Math.max(10 * 60000L, s) : 6 * 3600000L; }
+        }
+    }
+
+    /** Opens Графики so that the window reaches back to t and the crosshair sits on t. */
+    private void openChartAt(long t, int metric) {
+        long now = System.currentTimeMillis();
+        long minutes = Math.max(15, (now - t) / 60000 + 10);
+        if (minutes > 999) { bigCustomH = true; bigCustom = (int) Math.min(72, minutes / 60 + 1); } else { bigCustomH = false; bigCustom = (int) minutes; }
+        bigTfSel = 5;
+        if (bigCustomInput != null) bigCustomInput.setText(String.valueOf(bigCustom));
+        if (bigCustomRow != null) bigCustomRow.setVisibility(View.VISIBLE);
+        if (bigTrend != null && metric >= 0) bigTrend.setMetric(metric);
+        bigCursorAt = t;
+        bigAt = 0;
+        styleBigChips();
+        showTab(2);
+    }
+
+    private void refreshChartTop() {
+        if (bigTrend == null) return;
+        long now = System.currentTimeMillis();
+        if (now - bigAt < 5000) return;
+        bigAt = now;
+        long span = bigSpan(now), from = now - span;
+        bigTrend.setLimits(homeCurrentMax > 0 ? homeCurrentMax : 32, Prefs.num(this, Prefs.LOW_V), Prefs.num(this, Prefs.HIGH_V));
+        bigTrend.setData(from, now, History.candlesSince(from - History.BUCKET), History.recentSamples(), History.gapsSince(from));
+        if (bigCursorAt >= 0) { bigTrend.cursorAt(bigCursorAt); bigCursorAt = -1; }
+        bigEvents.removeAllViews();
+        List<History.Event> all = History.events();
+        int shown = 0;
+        for (int i = all.size() - 1; i >= 0 && shown < 8; i--) {
+            History.Event e = all.get(i);
+            if (e.t < from || e.t > now) continue;
+            shown++;
+            bigEvents.addView(eventRow(e, false, v -> bigTrend.cursorAt(e.t)));
+        }
+        if (shown == 0) bigEvents.addView(tv("В этом окне событий нет", 12, MUTED, false), lp(-1, -2, 0, 4, 0, 4));
+    }
+
+    private int eventColor(History.Event e) {
+        String s = (e.title + " " + e.text).toLowerCase(Locale.ROOT);
+        if ("cmd".equals(e.kind)) return PULT_AMBER;
+        if ("gap".equals(e.kind)) return e.text.contains("Мониторинг") ? 0xFF8F9AAC : 0xFFFF7A9A;
+        if (s.contains("напряжен")) return 0xFFB9A2FF;
+        if ("alert".equals(e.kind)) return 0xFFFF7A9A;
+        if (s.contains("началась") || s.contains("возобнов") || s.contains("восстановлена")) return GREEN;
+        return MUTED;
+    }
+
+    private View eventRow(History.Event e, boolean expanded, View.OnClickListener click) {
+        LinearLayout row = hbox();
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, dp(8), 0, dp(8));
+        row.addView(tv(hhmmss(e.t), 12, MUTED, false), lp(dp(66), -2, 0, 0, 0, 0));
+        View dotView = new View(this);
+        dotView.setBackground(oval(eventColor(e)));
+        row.addView(dotView, lp(dp(8), dp(8), 0, 5, 10, 0));
+        LinearLayout text = vbox();
+        text.addView(tv(e.title, 13, TXT, true));
+        if (e.text != null && !e.text.isEmpty()) {
+            TextView sub = tv(e.text, 12, MUTED, false);
+            if (!expanded) { sub.setMaxLines(2); sub.setEllipsize(android.text.TextUtils.TruncateAt.END); }
+            text.addView(sub, lp(-1, -2, 0, 2, 0, 0));
+        }
+        row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setOnClickListener(click);
+        row.setContentDescription(hhmmss(e.t) + ", " + e.title);
+        return row;
+    }
+
+    // ------------------------------------------------------------------ История (panel 5)
+
+    private Pult.Lanes logLanes;
+    private LinearLayout logList;
+    private TextView logDate, logChargeV, logChargeS, logLinkV, logLinkS, logDropV, logDropS, logObsV, logObsS;
+    private TextView[] logWinChips, logFilterChips;
+    private int logOffset = 0, logWin = 0, logFilter = 0;
+    private long logSel = -1, logAt;
+
+    private TextView[] logTile(LinearLayout row, String label, boolean last) {
+        LinearLayout t = vbox();
+        t.setPadding(dp(12), dp(9), dp(12), dp(9));
+        t.setBackground(round(PANEL_BG, 18));
+        t.addView(tv(label, 11, MUTED, true));
+        TextView v = tv("—", 16, TXT, true);
+        t.addView(v, lp(-1, -2, 0, 2, 0, 0));
+        TextView s = tv("", 11, MUTED, false);
+        t.addView(s);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+        if (!last) p.setMargins(0, 0, dp(8), 0);
+        row.addView(t, p);
+        return new TextView[]{v, s};
+    }
+
+    private void buildLog(FrameLayout content) {
+        LinearLayout box = panel(content, 5);
+        LinearLayout head = hbox();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(tv("История", 20, TXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        Button prev = pill("‹", CARD2, TXT);
+        prev.setContentDescription("Предыдущий день");
+        prev.setOnClickListener(v -> { logOffset++; logSel = -1; logAt = 0; refreshLog(); });
+        head.addView(prev, new LinearLayout.LayoutParams(dp(44), dp(40)));
+        logDate = tv("", 13, TXT, true);
+        logDate.setGravity(Gravity.CENTER);
+        head.addView(logDate, lp(dp(110), -2, 4, 0, 4, 0));
+        Button next = pill("›", CARD2, TXT);
+        next.setContentDescription("Следующий день");
+        next.setOnClickListener(v -> { if (logOffset > 0) { logOffset--; logSel = -1; logAt = 0; refreshLog(); } });
+        head.addView(next, new LinearLayout.LayoutParams(dp(44), dp(40)));
+        box.addView(head, lp(-1, -2, 4, 4, 4, 10));
+
+        LinearLayout r1 = hbox(), r2 = hbox();
+        TextView[] a = logTile(r1, "Ток шёл", false), b = logTile(r1, "Станция не отвечала", true);
+        TextView[] cT = logTile(r2, "Ток пропадал при связи", false), dT = logTile(r2, "Наблюдение выключено", true);
+        logChargeV = a[0]; logChargeS = a[1]; logLinkV = b[0]; logLinkS = b[1];
+        logDropV = cT[0]; logDropS = cT[1]; logObsV = dT[0]; logObsS = dT[1];
+        logChargeV.setTextColor(PULT_CYAN); logLinkV.setTextColor(0xFFFF9DB4); logDropV.setTextColor(0xFFFF9DB4);
+        box.addView(r1, lp(-1, -2, 0, 0, 0, 8));
+        box.addView(r2, lp(-1, -2, 0, 0, 0, 10));
+
+        LinearLayout lanesCard = darkCard(box);
+        LinearLayout lh = hbox();
+        lh.setGravity(Gravity.CENTER_VERTICAL);
+        lh.addView(tv("Что происходило", 13, MUTED, true), new LinearLayout.LayoutParams(0, -2, 1));
+        lanesCard.addView(lh);
+        logWinChips = chipRow(lanesCard, new String[]{"Сутки", "Последняя сессия"}, 32,
+                new View.OnClickListener[]{v -> { logWin = 0; logAt = 0; refreshLog(); }, v -> { logWin = 1; logAt = 0; refreshLog(); }});
+        logLanes = new Pult.Lanes(this, 84);
+        lanesCard.addView(logLanes, lp(-1, -2, 0, 4, 0, 0));
+
+        LinearLayout evCard = darkCard(box);
+        String[] fn = {"Все", "Связь", "Ток", "Сеть", "Команды"};
+        View.OnClickListener[] fa = new View.OnClickListener[5];
+        for (int i = 0; i < 5; i++) { final int k = i; fa[i] = v -> { logFilter = k; logAt = 0; refreshLog(); }; }
+        logFilterChips = chipRow(evCard, fn, 32, fa);
+        logList = vbox();
+        evCard.addView(logList);
+    }
+
+    private boolean logMatches(History.Event e) {
+        String s = (e.title + " " + e.text).toLowerCase(Locale.ROOT);
+        switch (logFilter) {
+            case 1: return "gap".equals(e.kind) || s.contains("не отвечает") || s.contains("связь");
+            case 2: return s.contains("ток") || s.contains("зарядка");
+            case 3: return s.contains("напряжен");
+            case 4: return "cmd".equals(e.kind);
+            default: return true;
+        }
+    }
+
+    private void refreshLog() {
+        long now = System.currentTimeMillis();
+        if (now - logAt < 10000) return;
+        logAt = now;
+        java.time.ZoneId zone = Tariff.zone(this);
+        java.time.LocalDate dayDate = java.time.LocalDate.now(zone).minusDays(logOffset);
+        long dayFrom = dayDate.atStartOfDay(zone).toInstant().toEpochMilli();
+        long dayTo = dayDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        logDate.setText(logOffset == 0 ? "сегодня" : logOffset == 1 ? "вчера"
+                : dayDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", new Locale("ru"))));
+        double thr = Prefs.num(this, Prefs.THRESHOLD);
+        List<History.Candle> candles = History.candlesSince(dayFrom);
+        List<long[]> charge = new ArrayList<>(), car = new ArrayList<>(), drops = new ArrayList<>();
+        long chargeMs = 0;
+        for (History.Candle k : candles) {
+            if (k.t >= dayTo) break;
+            long end = k.t + History.BUCKET;
+            if (k.hasA && k.ah >= thr) {
+                if (!charge.isEmpty() && k.t - charge.get(charge.size() - 1)[1] <= History.BUCKET) charge.get(charge.size() - 1)[1] = end;
+                else charge.add(new long[]{k.t, end});
+                chargeMs += History.BUCKET;
+                if (k.al < thr) drops.add(new long[]{k.t, end});
+            }
+            if (!k.state.isEmpty() && !"no_connet".equals(k.state)) {
+                if (!car.isEmpty() && k.t - car.get(car.size() - 1)[1] <= History.BUCKET) car.get(car.size() - 1)[1] = end;
+                else car.add(new long[]{k.t, end});
+            }
+        }
+        List<long[]> linkGaps = new ArrayList<>(), obsGaps = new ArrayList<>();
+        long linkMs = 0, linkCharging = 0, obsMs = 0;
+        for (JSONObject g : History.gapsSince(dayFrom)) {
+            long a = Math.max(dayFrom, g.optLong("from")), b = Math.min(dayTo, g.optLong("to"));
+            if (b <= a) continue;
+            boolean observer = g.optString("reason").contains("Мониторинг");
+            (observer ? obsGaps : linkGaps).add(new long[]{a, b});
+            if (observer) obsMs += b - a; else {
+                linkMs += b - a;
+                for (long[] c : charge) linkCharging += Math.max(0, Math.min(b, c[1]) - Math.max(a, c[0]));
+            }
+        }
+        List<History.Event> dayEvents = new ArrayList<>();
+        int dropEvents = 0; long firstDrop = -1;
+        for (History.Event e : History.events()) {
+            if (e.t < dayFrom || e.t >= dayTo) continue;
+            dayEvents.add(e);
+            if ("alert".equals(e.kind) && e.title.startsWith("Ток упал")) { dropEvents++; if (firstDrop < 0) firstDrop = e.t; }
+        }
+        logChargeV.setText(chargeMs > 0 ? hoursMin(chargeMs) : "—");
+        logChargeS.setText(charge.isEmpty() ? "зарядки не было" : "с " + hhmm(charge.get(0)[0]));
+        logLinkV.setText(linkGaps.isEmpty() ? "ни разу" : linkGaps.size() + " раз · " + Pult.durText(linkMs));
+        logLinkS.setText(linkGaps.isEmpty() ? "" : linkCharging > 0 ? "при зарядке " + Pult.durText(linkCharging) : "не во время зарядки");
+        logDropV.setText(dropEvents == 0 ? "ни разу" : dropEvents + " раз");
+        logDropS.setText(firstDrop < 0 ? "" : "первый в " + hhmm(firstDrop));
+        logObsV.setText(obsMs == 0 ? "—" : Pult.durText(obsMs));
+        logObsS.setText(obsGaps.isEmpty() ? "" : "с " + hhmm(obsGaps.get(0)[0]));
+
+        long from = dayFrom, to = dayTo;
+        if (logWin == 1 && !charge.isEmpty()) {
+            long[] last = charge.get(charge.size() - 1);
+            from = Math.max(dayFrom, last[0] - 10 * 60000L);
+            to = Math.min(dayTo, Math.max(last[1], Math.min(now, last[1])) + 10 * 60000L);
+        }
+        List<Pult.Lane> lanes = new ArrayList<>();
+        Pult.Lane cur = new Pult.Lane("Ток", PULT_CYAN, 0x0FFFFFFF);
+        for (long[] c : charge) cur.segs.add(new Pult.Seg(c[0], c[1], PULT_CYAN, 0));
+        for (long[] c : drops) cur.segs.add(new Pult.Seg(c[0], c[1], 0xFFFF7A9A, 0));
+        for (long[] g : linkGaps) for (long[] c : charge) if (g[1] > c[0] && g[0] < c[1]) cur.segs.add(new Pult.Seg(g[0], g[1], 0xFFFF7A9A, 1));
+        Pult.Lane carLane = new Pult.Lane("Авто", TXT, 0x0FFFFFFF);
+        for (long[] c : car) carLane.segs.add(new Pult.Seg(c[0], c[1], 0x47F2F5FA, 0));
+        Pult.Lane link = new Pult.Lane("Связь", GREEN, 0x7370E9BE);
+        for (long[] g : linkGaps) link.segs.add(new Pult.Seg(g[0], g[1], 0xFFFF7A9A, 1));
+        Pult.Lane obs = new Pult.Lane("Наблюдение", 0xFFC3CAD6, 0x59C3CAD6);
+        for (long[] g : obsGaps) obs.segs.add(new Pult.Seg(g[0], g[1], 0xFFA0AABE, 1));
+        Pult.Lane cmd = new Pult.Lane("Команды", PULT_AMBER, 0x0AFFFFFF);
+        for (History.Event e : dayEvents) if ("cmd".equals(e.kind)) cmd.segs.add(new Pult.Seg(e.t, e.t, PULT_AMBER, 2));
+        lanes.add(cur); lanes.add(carLane); lanes.add(link); lanes.add(obs); lanes.add(cmd);
+        logLanes.set(lanes, from, to, now);
+        logLanes.mark(logSel, TXT);
+        styleChips(logWinChips, logWin, PULT_CYAN);
+        styleChips(logFilterChips, logFilter, TXT);
+
+        logList.removeAllViews();
+        int shown = 0;
+        for (int i = dayEvents.size() - 1; i >= 0 && shown < 60; i--) {
+            History.Event e = dayEvents.get(i);
+            if (!logMatches(e)) continue;
+            shown++;
+            boolean open = e.t == logSel;
+            LinearLayout wrap = vbox();
+            wrap.addView(eventRow(e, open, v -> { logSel = logSel == e.t ? -1 : e.t; logAt = 0; refreshLog(); }));
+            if (open) {
+                String s = (e.title + " " + e.text).toLowerCase(Locale.ROOT);
+                int metric = s.contains("напряжен") ? Pult.TrendChart.V : Pult.TrendChart.I;
+                TextView go = tv("Открыть на графике ›", 13, PULT_CYAN, true);
+                go.setPadding(dp(84), dp(2), 0, dp(10));
+                go.setOnClickListener(v -> openChartAt(e.t, metric));
+                wrap.addView(go);
+                wrap.setBackground(round(0x0AFFFFFF, 12));
+            }
+            logList.addView(wrap);
+        }
+        if (shown == 0) logList.addView(tv("За этот день событий нет", 12, MUTED, false), lp(-1, -2, 0, 6, 0, 6));
+    }
+
+    // ------------------------------------------------------------------ Деньги (top of panel 3)
+
+    private Pult.TimeBars timeBars;
+    private Pult.Lanes moneyStrip;
+    private TextView mnRange, mnNightH, mnNightS, mnDayH, mnDayS, mnTotal, mnDayTitle, mnDayNight, mnDayDay, mnBarsTitle;
+    private LinearLayout mnSplit;
+    private View mnSplitNight, mnSplitDay;
+    private TextView[] mnPeriod, mnMetric;
+    private int mnPer = 1, mnMet = 0, mnSel = -1;
+    private long mnAt;
+
+    private void buildMoneyTop(LinearLayout box) {
+        LinearLayout head = hbox();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(tv("Деньги", 20, TXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        box.addView(head, lp(-1, -2, 4, 4, 4, 8));
+        mnPeriod = chipRow(box, new String[]{"Неделя", "Месяц"}, 32,
+                new View.OnClickListener[]{v -> { mnPer = 0; mnSel = -1; mnAt = 0; refreshMoneyTop(); }, v -> { mnPer = 1; mnSel = -1; mnAt = 0; refreshMoneyTop(); }});
+
+        LinearLayout sum = darkCard(box);
+        mnRange = tv("", 12, MUTED, true);
+        sum.addView(mnRange);
+        LinearLayout cols = hbox();
+        LinearLayout n = vbox(), d = vbox();
+        n.addView(tv("Ночь", 12, 0xFFC3B9FF, true));
+        mnNightH = tv("—", 26, TXT, false); n.addView(mnNightH);
+        mnNightS = tv("", 11, MUTED, false); n.addView(mnNightS);
+        d.addView(tv("День", 12, 0xFFFFD08A, true));
+        mnDayH = tv("—", 26, TXT, false); d.addView(mnDayH);
+        mnDayS = tv("", 11, MUTED, false); d.addView(mnDayS);
+        cols.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
+        cols.addView(d, new LinearLayout.LayoutParams(0, -2, 1));
+        sum.addView(cols, lp(-1, -2, 0, 8, 0, 8));
+        mnSplit = hbox();
+        mnSplitNight = new View(this); mnSplitNight.setBackground(round(Pult.TimeBars.NIGHT, 5));
+        mnSplitDay = new View(this); mnSplitDay.setBackground(round(Pult.TimeBars.DAYC, 5));
+        mnSplit.addView(mnSplitNight, new LinearLayout.LayoutParams(0, dp(10), 1));
+        mnSplit.addView(mnSplitDay, new LinearLayout.LayoutParams(0, dp(10), 1));
+        sum.addView(mnSplit);
+        mnTotal = tv("", 12, 0xFFC9CED4, false);
+        sum.addView(mnTotal, lp(-1, -2, 0, 8, 0, 0));
+
+        LinearLayout barsCard = darkCard(box);
+        LinearLayout bh = hbox();
+        bh.setGravity(Gravity.CENTER_VERTICAL);
+        mnBarsTitle = tv("Часы зарядки по дням", 12, MUTED, true);
+        bh.addView(mnBarsTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        barsCard.addView(bh);
+        mnMetric = chipRow(barsCard, new String[]{"Время", "Деньги"}, 30,
+                new View.OnClickListener[]{v -> { mnMet = 0; mnAt = 0; refreshMoneyTop(); }, v -> { mnMet = 1; mnAt = 0; refreshMoneyTop(); }});
+        timeBars = new Pult.TimeBars(this);
+        timeBars.setOnPick(i -> { mnSel = i; mnAt = 0; refreshMoneyTop(); });
+        barsCard.addView(timeBars);
+
+        LinearLayout dayCard = darkCard(box);
+        mnDayTitle = tv("", 15, TXT, true);
+        dayCard.addView(mnDayTitle);
+        moneyStrip = new Pult.Lanes(this, 0);
+        dayCard.addView(moneyStrip, lp(-1, -2, 0, 8, 0, 4));
+        LinearLayout dd = hbox();
+        mnDayNight = tv("", 12, 0xFFC3B9FF, false);
+        mnDayDay = tv("", 12, 0xFFFFD08A, false);
+        dd.addView(mnDayNight, new LinearLayout.LayoutParams(0, -2, 1));
+        dd.addView(mnDayDay, new LinearLayout.LayoutParams(0, -2, 1));
+        dayCard.addView(dd);
+        box.addView(tv("Сессии и кошелёк", 16, TXT, true), lp(-1, -2, 4, 8, 4, 8));
+    }
+
+    private void refreshMoneyTop() {
+        if (timeBars == null) return;
+        long now = System.currentTimeMillis();
+        if (now - mnAt < 30000) return;
+        mnAt = now;
+        java.time.ZoneId zone = Tariff.zone(this);
+        java.time.LocalDate today = java.time.LocalDate.now(zone);
+        java.time.LocalDate first = mnPer == 0 ? today.minusDays(6) : today.withDayOfMonth(1);
+        int days = (int) (today.toEpochDay() - first.toEpochDay()) + 1;
+        long start = first.atStartOfDay(zone).toInstant().toEpochMilli();
+        double thr = Prefs.num(this, Prefs.THRESHOLD);
+        double pd = Tariff.dayPrice(this), pn = Tariff.nightPrice(this);
+        double[] nMin = new double[days], dMin = new double[days], nKwh = new double[days], dKwh = new double[days];
+        if (mnSel < 0 || mnSel >= days) mnSel = days - 1;
+        List<Pult.Seg> sel = new ArrayList<>();
+        long selFrom = first.plusDays(mnSel).atStartOfDay(zone).toInstant().toEpochMilli();
+        long selTo = first.plusDays(mnSel + 1).atStartOfDay(zone).toInstant().toEpochMilli();
+        for (History.Candle k : History.candlesSince(start)) {
+            if (!k.hasA || k.ac < thr && k.ah < thr) continue;
+            int idx = (int) (java.time.Instant.ofEpochMilli(k.t).atZone(zone).toLocalDate().toEpochDay() - first.toEpochDay());
+            if (idx < 0 || idx >= days) continue;
+            boolean night = Tariff.nightAt(this, k.t);
+            double kwNow = Double.isFinite(k.kwLast) ? k.kwLast : (k.hasV ? k.ac * k.vc / 1000.0 : 0);
+            double kwh = Math.max(0, kwNow) / 60.0;
+            if (night) { nMin[idx] += 1; nKwh[idx] += kwh; } else { dMin[idx] += 1; dKwh[idx] += kwh; }
+            if (idx == mnSel) {
+                int color = night ? Pult.TimeBars.NIGHT : Pult.TimeBars.DAYC;
+                if (!sel.isEmpty() && sel.get(sel.size() - 1).color == color && k.t - sel.get(sel.size() - 1).to <= History.BUCKET)
+                    sel.set(sel.size() - 1, new Pult.Seg(sel.get(sel.size() - 1).from, k.t + History.BUCKET, color, 0));
+                else sel.add(new Pult.Seg(k.t, k.t + History.BUCKET, color, 0));
+            }
+        }
+        double tn = 0, td = 0, kn = 0, kd = 0;
+        for (int i = 0; i < days; i++) { tn += nMin[i]; td += dMin[i]; kn += nKwh[i]; kd += dKwh[i]; }
+        String cur = " " + Prefs.str(this, Prefs.CURRENCY);
+        java.time.format.DateTimeFormatter dm = java.time.format.DateTimeFormatter.ofPattern("d MMMM", new Locale("ru"));
+        mnRange.setText((mnPer == 0 ? first.format(dm) + " – " + today.format(dm) : today.format(java.time.format.DateTimeFormatter.ofPattern("LLLL yyyy", new Locale("ru")))) + " · время зарядки");
+        int pctN = tn + td > 0 ? (int) Math.round(tn / (tn + td) * 100) : 0;
+        mnNightH.setText(hoursMin((long) (tn * 60000)));
+        mnDayH.setText(hoursMin((long) (td * 60000)));
+        mnNightS.setText(pctN + "% · " + f1(kn) + " кВт·ч · " + String.format(Locale.US, "%.2f", kn * pn) + cur);
+        mnDayS.setText((tn + td > 0 ? 100 - pctN : 0) + "% · " + f1(kd) + " кВт·ч · " + String.format(Locale.US, "%.2f", kd * pd) + cur);
+        ((LinearLayout.LayoutParams) mnSplitNight.getLayoutParams()).weight = (float) Math.max(0.001, tn);
+        ((LinearLayout.LayoutParams) mnSplitDay.getLayoutParams()).weight = (float) Math.max(0.001, td);
+        mnSplit.requestLayout();
+        mnTotal.setText("Итого " + String.format(Locale.US, "%.2f", kn * pn + kd * pd) + cur + " · " + f1(kn + kd) + " кВт·ч");
+
+        double[] bn = new double[days], bd = new double[days];
+        String[] labels = new String[days], tops = new String[days];
+        for (int i = 0; i < days; i++) {
+            java.time.LocalDate dte = first.plusDays(i);
+            bn[i] = mnMet == 0 ? nMin[i] : nKwh[i] * pn;
+            bd[i] = mnMet == 0 ? dMin[i] : dKwh[i] * pd;
+            labels[i] = mnPer == 0 ? dte.getDayOfMonth() + " " + dte.getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, new Locale("ru"))
+                    : dte.getDayOfMonth() == 1 || dte.getDayOfMonth() % 5 == 0 ? String.valueOf(dte.getDayOfMonth()) : "";
+            double tot = nMin[i] + dMin[i];
+            boolean showTop = (mnPer == 0 || i == mnSel) && tot > 0;
+            tops[i] = !showTop ? "" : mnMet == 0 ? (long) tot / 60 + ":" + String.format(Locale.US, "%02d", (long) tot % 60)
+                    : String.format(Locale.US, "%.0f", nKwh[i] * pn + dKwh[i] * pd);
+        }
+        mnBarsTitle.setText(mnMet == 0 ? "Часы зарядки по дням" : "Деньги по дням");
+        timeBars.set(bn, bd, labels, tops, mnSel);
+        styleChips(mnPeriod, mnPer, PULT_CYAN);
+        styleChips(mnMetric, mnMet, TXT);
+
+        java.time.LocalDate sd = first.plusDays(mnSel);
+        mnDayTitle.setText(sd.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM, EEEE", new Locale("ru"))) + " · "
+                + String.format(Locale.US, "%.2f", nKwh[mnSel] * pn + dKwh[mnSel] * pd) + cur);
+        List<Pult.Lane> one = new ArrayList<>();
+        Pult.Lane lane = new Pult.Lane("", TXT, 0x0FFFFFFF);
+        if (Tariff.twoZone(this)) {
+            for (long t = selFrom; t < selTo; t += 15 * 60000L) {
+                if (!Tariff.nightAt(this, t)) continue;
+                long e = t + 15 * 60000L;
+                if (!lane.segs.isEmpty() && lane.segs.get(lane.segs.size() - 1).to == t) lane.segs.set(lane.segs.size() - 1, new Pult.Seg(lane.segs.get(lane.segs.size() - 1).from, e, 0x298C7CFF, 0));
+                else lane.segs.add(new Pult.Seg(t, e, 0x298C7CFF, 0));
+            }
+        }
+        lane.segs.addAll(sel);
+        one.add(lane);
+        moneyStrip.set(one, selFrom, selTo, Math.max(selTo, now));
+        mnDayNight.setText("Ночь " + (nMin[mnSel] > 0 ? hoursMin((long) (nMin[mnSel] * 60000)) : "—") + "\n" + f1(nKwh[mnSel]) + " кВт·ч · " + String.format(Locale.US, "%.2f", nKwh[mnSel] * pn) + cur);
+        mnDayDay.setText("День " + (dMin[mnSel] > 0 ? hoursMin((long) (dMin[mnSel] * 60000)) : "—") + "\n" + f1(dKwh[mnSel]) + " кВт·ч · " + String.format(Locale.US, "%.2f", dKwh[mnSel] * pd) + cur);
+    }
+
     private void acknowledgeHaptic() {
         CommandResult result = MonitorService.lastCommand;
         if (result == null || !result.userInitiated || result.status != CommandResult.Status.CONFIRMED
@@ -1112,7 +1648,7 @@ public class MainActivity extends Activity {
 
     private void buildChart(FrameLayout content) {
         LinearLayout box = panel(content, 2);
-        historyTabs(box, 1);
+        buildChartTop(box);
 
         Button viewMode = pill("Вид: свечи", CARD2, TXT);
         viewMode.setOnClickListener(v -> {
@@ -1290,6 +1826,8 @@ public class MainActivity extends Activity {
     private void refreshChart() { refreshChart(false); }
 
     private void refreshChart(boolean force) {
+        if (force) bigAt = 0;
+        refreshChartTop();
         long now = System.currentTimeMillis();
         if (!force && now - chartAt < 5000) return;
         chartAt = now;
@@ -1320,7 +1858,7 @@ public class MainActivity extends Activity {
 
     private void buildStats(FrameLayout content) {
         LinearLayout box = panel(content, 3);
-        historyTabs(box, 0);
+        buildMoneyTop(box);
 
         LinearLayout pr = hbox();
         String[] names = {"Неделя", "Месяц", "Год", "Всё"};
@@ -1411,6 +1949,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshStats() {
+        refreshMoneyTop();
         long now = System.currentTimeMillis();
         statsAt = now;
         String cur = Prefs.str(this, Prefs.CURRENCY);
@@ -1733,6 +2272,16 @@ public class MainActivity extends Activity {
             ((LinearLayout.LayoutParams) t.getLayoutParams()).weight = 1f;
         }
         box.addView(seg, lp(-1, -2, 0, 0, 0, 12));
+        LinearLayout scen = card(box);
+        LinearLayout scenRow = hbox();
+        scenRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout scenText = vbox();
+        scenText.addView(tv("Сценарии и управление", 15, TXT, true));
+        scenText.addView(tv("Таймеры, RFID, автоматизация по сети и расписанию", 12, MUTED, false), lp(-1, -2, 0, 3, 0, 0));
+        scenRow.addView(scenText, new LinearLayout.LayoutParams(0, -2, 1));
+        scenRow.addView(tv("›", 20, BLUE, true));
+        scen.addView(scenRow);
+        scen.setOnClickListener(v -> showTab(1));
         for (int i = 0; i < 3; i++) {
             moreSubs[i] = vbox();
             box.addView(moreSubs[i]);
@@ -1754,7 +2303,6 @@ public class MainActivity extends Activity {
     }
 
     private void buildEvents(LinearLayout box) {
-        historyTabs(box, 2);
         box.addView(tv("Журнал событий", 18, TXT, true), lp(-1, -2, 0, 0, 0, 4));
         box.addView(tv("Коснитесь события, чтобы увидеть данные зарядки в тот момент и вероятную причину.", 12, MUTED, false), lp(-1, -2, 0, 0, 0, 12));
         eventList = vbox();

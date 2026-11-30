@@ -228,6 +228,7 @@ final class Pult {
         private final ArrayList<double[]> pts = new ArrayList<>();      // t, I, V, P, setpoint
         private final ArrayList<long[]> gaps = new ArrayList<>();
         private int cursor = -1;
+        private long cursorT = -1;
         private final SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US), hms = new SimpleDateFormat("HH:mm:ss", Locale.US);
 
         TrendChart(Context c) {
@@ -236,13 +237,20 @@ final class Pult {
             setClickable(true);
         }
 
-        void setMetric(int m) { metric = m; cursor = -1; invalidate(); }
+        void setMetric(int m) { metric = m; cursor = -1; cursorT = -1; invalidate(); }
+        /** Puts the crosshair on the point nearest to time t (used when an event is tapped). */
+        void cursorAt(long tt) {
+            int best = -1; long bd = Long.MAX_VALUE;
+            for (int k = 0; k < pts.size(); k++) { long dd = Math.abs((long) pts.get(k)[0] - tt); if (dd < bd) { bd = dd; best = k; } }
+            cursor = best; cursorT = best >= 0 ? (long) pts.get(best)[0] : -1; invalidate();
+        }
         int metric() { return metric; }
         void setLimits(double maxA, double lowV, double highV) { this.maxA = maxA > 0 ? maxA : 32; this.lowV = lowV > 0 ? lowV : 207; this.highV = highV > 0 ? highV : 245; }
 
         /** Rebuilds the series for [from, to] from minute candles, refined by recent raw samples when the window is short. */
         void setData(long from, long to, List<History.Candle> candles, List<double[]> recent, List<JSONObject> gapList) {
-            if (this.from != from || this.to != to) cursor = -1;
+            if (this.to - this.from != to - from) cursorT = -1;
+            cursor = -1;
             this.from = from; this.to = to;
             pts.clear(); gaps.clear();
             long span = Math.max(60000, to - from);
@@ -293,6 +301,7 @@ final class Pult {
                 long a = g.optLong("from"), b = g.optLong("to");
                 if (b > from && a < to) gaps.add(new long[]{a, b, g.optString("reason").contains("Мониторинг") ? 1 : 0});
             }
+            if (cursorT >= 0) { long keep = cursorT; cursorAt(keep); }
             invalidate();
         }
 
@@ -312,7 +321,7 @@ final class Pult {
                 long tt = from + (long) ((Math.max(x0, Math.min(x1, e.getX())) - x0) / (x1 - x0) * (to - from));
                 int best = 0; long bd = Long.MAX_VALUE;
                 for (int k = 0; k < pts.size(); k++) { long dd = Math.abs((long) pts.get(k)[0] - tt); if (dd < bd) { bd = dd; best = k; } }
-                cursor = best; invalidate();
+                cursor = best; cursorT = (long) pts.get(best)[0]; invalidate();
             }
             return true;
         }
@@ -455,6 +464,135 @@ final class Pult {
 
         private float xOf(long tt, float x0, float x1) { return x0 + (x1 - x0) * (tt - from) / (float) Math.max(1, to - from); }
         private float yOf(double v, double lo, double hi, float y0, float y1) { return (float) (y1 - (y1 - y0) * (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)); }
+    }
+
+    // ------------------------------------------------------------------ time lanes (History, Money)
+
+    static final class Seg {
+        final long from, to; final int color; final int style; // 0 solid, 1 hatched, 2 point marker
+        Seg(long from, long to, int color, int style) { this.from = from; this.to = to; this.color = color; this.style = style; }
+    }
+    static final class Lane {
+        final String name; final int color; final int base; final List<Seg> segs = new ArrayList<>();
+        Lane(String name, int color, int base) { this.name = name; this.color = color; this.base = base; }
+    }
+
+    /** Horizontal time lanes: each row shows when something was true (charging, car plugged, link down…). */
+    static final class Lanes extends View {
+        private final float d;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private List<Lane> lanes = new ArrayList<>();
+        private long from, to, now, mark = -1;
+        private int markColor = TEXT;
+        private float labelW;
+        private final SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US);
+
+        Lanes(Context c, float labelWidthDp) { super(c); d = c.getResources().getDisplayMetrics().density; labelW = labelWidthDp * d; }
+
+        void set(List<Lane> lanes, long from, long to, long now) { this.lanes = lanes; this.from = from; this.to = to; this.now = now; invalidate(); requestLayout(); }
+        void mark(long t, int color) { mark = t; markColor = color; invalidate(); }
+
+        @Override protected void onMeasure(int w, int h) { setMeasuredDimension(MeasureSpec.getSize(w), (int) ((lanes.size() * 28 + 18) * d)); }
+
+        @Override protected void onDraw(Canvas c) {
+            float W = getWidth(), x0 = labelW, x1 = W - 2 * d;
+            t.setTextSize(11 * d);
+            for (int i = 0; i < lanes.size(); i++) {
+                Lane ln = lanes.get(i);
+                float cy = i * 28 * d + 14 * d;
+                if (labelW > 0) { t.setColor(ln.color); t.setFakeBoldText(true); c.drawText(ln.name, 0, cy + 4 * d, t); t.setFakeBoldText(false); }
+                p.setStyle(Paint.Style.FILL); p.setColor(alpha(0xFFFFFFFF, .035f));
+                c.drawRoundRect(new RectF(x0, cy - 8 * d, x1, cy + 8 * d), 8 * d, 8 * d, p);
+                p.setColor(ln.base); c.drawRect(x0, cy - d, x1, cy + d, p);
+                for (Seg s : ln.segs) {
+                    if (s.to < from || s.from > to) continue;
+                    float a = xOf(Math.max(s.from, from), x0, x1), b = xOf(Math.min(Math.min(s.to, to), Math.max(now, s.from)), x0, x1);
+                    if (s.style == 2) {
+                        float x = xOf(s.from, x0, x1);
+                        c.save(); c.rotate(45, x, cy); p.setStyle(Paint.Style.FILL); p.setColor(s.color);
+                        c.drawRect(x - 3.5f * d, cy - 3.5f * d, x + 3.5f * d, cy + 3.5f * d, p); c.restore();
+                        continue;
+                    }
+                    if (b - a < 3 * d) { float m = (a + b) / 2; a = m - 1.5f * d; b = m + 1.5f * d; }
+                    RectF r = new RectF(a, cy - 6 * d, b, cy + 6 * d);
+                    if (s.style == 1) {
+                        p.setStyle(Paint.Style.FILL); p.setColor(alpha(s.color, .15f)); c.drawRect(r, p);
+                        c.save(); c.clipRect(r); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.6f * d); p.setColor(alpha(s.color, .8f));
+                        for (float k = a - 12 * d; k < b; k += 4 * d) c.drawLine(k, r.bottom, k + 12 * d, r.top, p);
+                        c.restore();
+                    } else {
+                        p.setStyle(Paint.Style.FILL); p.setColor(s.color); c.drawRoundRect(r, 5 * d, 5 * d, p);
+                    }
+                }
+            }
+            float axisY = lanes.size() * 28 * d + 12 * d;
+            t.setColor(0xFF8792A4); t.setTextSize(9 * d);
+            for (int k = 0; k <= 4; k++) {
+                long tt = from + (to - from) * k / 4;
+                t.setTextAlign(k == 0 ? Paint.Align.LEFT : k == 4 ? Paint.Align.RIGHT : Paint.Align.CENTER);
+                c.drawText(hm.format(new Date(tt)), xOf(tt, x0, x1), axisY, t);
+            }
+            t.setTextAlign(Paint.Align.LEFT);
+            if (now > from && now < to) { p.setStyle(Paint.Style.FILL); p.setColor(alpha(TEXT, .5f)); float x = xOf(now, x0, x1); c.drawRect(x, 0, x + 1, axisY - 10 * d, p); }
+            if (mark >= from && mark <= to) { p.setColor(markColor); float x = xOf(mark, x0, x1); c.drawRect(x - d, 0, x + d, axisY - 10 * d, p); }
+        }
+
+        private float xOf(long tt, float x0, float x1) { return x0 + (x1 - x0) * (tt - from) / (float) Math.max(1, to - from); }
+    }
+
+    /** Stacked bars per day: night part at the bottom, day part on top; labels above bars; tap selects a day. */
+    static final class TimeBars extends View {
+        private final float d;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private double[] night = new double[0], day = new double[0];
+        private String[] labels = new String[0], tops = new String[0];
+        private int selected = -1;
+        private OnPick pick;
+        static final int NIGHT = 0xFF8C7CFF, DAYC = 0xFFFFC266;
+
+        TimeBars(Context c) { super(c); d = c.getResources().getDisplayMetrics().density; setClickable(true); }
+        void setOnPick(OnPick listener) { pick = listener; }
+        void set(double[] night, double[] day, String[] labels, String[] tops, int selected) {
+            this.night = night; this.day = day; this.labels = labels; this.tops = tops; this.selected = selected; invalidate();
+        }
+
+        @Override protected void onMeasure(int w, int h) { setMeasuredDimension(MeasureSpec.getSize(w), (int) (190 * d)); }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getAction() == MotionEvent.ACTION_UP && night.length > 0 && pick != null) {
+                int i = (int) (e.getX() / (getWidth() / (float) night.length));
+                pick.pick(Math.max(0, Math.min(night.length - 1, i)));
+            }
+            return true;
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            int n = night.length; if (n == 0) return;
+            float W = getWidth(), top = 18 * d, bottom = getHeight() - 18 * d, slot = W / n;
+            double max = 0; for (int i = 0; i < n; i++) max = Math.max(max, night[i] + day[i]);
+            if (max <= 0) max = 1;
+            float bw = Math.min(30 * d, slot * (n > 10 ? 0.7f : 0.6f));
+            t.setTextAlign(Paint.Align.CENTER);
+            for (int i = 0; i < n; i++) {
+                float cx = slot * i + slot / 2;
+                boolean on = i == selected;
+                if (on) { p.setStyle(Paint.Style.FILL); p.setColor(alpha(0xFFFFFFFF, .05f)); c.drawRoundRect(new RectF(cx - slot / 2 + d, top - 16 * d, cx + slot / 2 - d, bottom), 6 * d, 6 * d, p); }
+                float hn = (float) (night[i] / max * (bottom - top)), hd = (float) (day[i] / max * (bottom - top));
+                float a = on || selected < 0 ? 1f : .55f;
+                p.setStyle(Paint.Style.FILL);
+                if (hn + hd < 2 * d) { p.setColor(alpha(0xFFFFFFFF, .1f)); c.drawRect(cx - bw / 2, bottom - 3 * d, cx + bw / 2, bottom, p); }
+                else {
+                    p.setColor(alpha(NIGHT, a)); c.drawRoundRect(new RectF(cx - bw / 2, bottom - hn, cx + bw / 2, bottom), 3 * d, 3 * d, p);
+                    p.setColor(alpha(DAYC, a)); c.drawRoundRect(new RectF(cx - bw / 2, bottom - hn - hd, cx + bw / 2, bottom - hn), 3 * d, 3 * d, p);
+                }
+                if (tops[i] != null && !tops[i].isEmpty()) {
+                    t.setTextSize(9.5f * d); t.setFakeBoldText(true); t.setColor(on ? TEXT : 0xFFA2ACBC);
+                    c.drawText(tops[i], cx, bottom - hn - hd - 5 * d, t); t.setFakeBoldText(false);
+                }
+                if (labels[i] != null && !labels[i].isEmpty()) { t.setTextSize(9 * d); t.setColor(on ? TEXT : 0xFF8792A4); c.drawText(labels[i], cx, getHeight() - 4 * d, t); }
+            }
+            t.setTextAlign(Paint.Align.LEFT);
+        }
     }
 
     static String fmt(double v, int digits) { return Double.isFinite(v) ? String.format(new Locale("ru"), "%." + digits + "f", v) : "—"; }

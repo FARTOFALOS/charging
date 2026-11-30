@@ -48,6 +48,17 @@ final class Widgets {
             } else if (type == 2) {
                 c.drawLine(4, 6, 20, 6, paint); c.drawLine(4, 12, 20, 12, paint); c.drawLine(4, 18, 20, 18, paint);
                 c.drawCircle(9, 6, 2.1f, paint); c.drawCircle(15, 12, 2.1f, paint); c.drawCircle(8, 18, 2.1f, paint);
+            } else if (type == 4) {
+                Path p = new Path();
+                p.moveTo(3, 17); p.cubicTo(6, 16, 7, 9, 10, 9); p.cubicTo(13, 9, 13, 14, 16, 14); p.cubicTo(19, 14, 19, 8, 21, 6);
+                c.drawPath(p, paint);
+            } else if (type == 5) {
+                c.drawLine(4, 7, 20, 7, paint); c.drawLine(4, 12, 14, 12, paint); c.drawLine(4, 17, 17, 17, paint);
+                c.drawCircle(19, 12, 1.5f, paint);
+            } else if (type == 6) {
+                c.drawRoundRect(new android.graphics.RectF(4, 10, 7.5f, 20), 1.75f, 1.75f, paint);
+                c.drawRoundRect(new android.graphics.RectF(10.25f, 5, 13.75f, 20), 1.75f, 1.75f, paint);
+                c.drawRoundRect(new android.graphics.RectF(16.5f, 12, 20, 20), 1.75f, 1.75f, paint);
             } else {
                 c.drawCircle(5, 12, 1.15f, paint); c.drawCircle(12, 12, 1.15f, paint); c.drawCircle(19, 12, 1.15f, paint);
             }
