@@ -319,7 +319,8 @@ public class MainActivity extends Activity {
         right.setGravity(Gravity.END);
         tempText = tv("", 12, MUTED, false);
         tempText.setGravity(Gravity.END);
-        right.addView(tempText);
+        tempText.setSingleLine(true);
+        right.addView(tempText, lp(-2, -2, 0, 0, 0, 0));
         connectionText = tv("", 12, MUTED, false);
         connectionText.setGravity(Gravity.END);
         connectionText.setOnClickListener(view -> {
@@ -494,7 +495,8 @@ public class MainActivity extends Activity {
         if (value == null || MonitorService.liveSource.isEmpty()) return 0;
         String[] parts = String.valueOf(value).split(":");
         try {
-            if (parts.length >= 2) return (Long.parseLong(parts[0].trim()) * 60 + Long.parseLong(parts[1].trim())) * 60000L;
+            if (parts.length >= 2) return (Long.parseLong(parts[0].trim()) * 60 + Long.parseLong(parts[1].trim())) * 60000L
+                    + (parts.length >= 3 ? Long.parseLong(parts[2].trim()) * 1000L : 0);
         } catch (NumberFormatException ignored) { }
         return 0;
     }
@@ -702,7 +704,6 @@ public class MainActivity extends Activity {
         double maxTemp = Prefs.num(this, Prefs.TEMP_MAX);
         String liveWarning = "";
         if (fresh && maxTemp > 0 && temp > maxTemp) liveWarning = "Нагрев станции · " + metric(temp, " °C", 1);
-        else if (fresh && lowV > 0 && volts > 50 && volts < lowV) liveWarning = "Низкое напряжение · " + metric(volts, " В", 1);
         else if (fresh && highV > 0 && volts > highV) liveWarning = "Высокое напряжение · " + metric(volts, " В", 1);
         int[] spec = MonitorService.currentSpec();
         double set = spec == null ? Double.NaN : reading.number(String.valueOf(spec[0]), 1, now);
@@ -758,7 +759,7 @@ public class MainActivity extends Activity {
         boolean session = running && !MonitorService.liveSource.isEmpty();
         double energy = session && MonitorService.liveEnergyKnown ? MonitorService.liveKwhTotal : Double.NaN;
         String duration = fresh && reading.fresh("120", now) ? String.valueOf(reading.values.get("120")) : "";
-        String line = (duration.isEmpty() ? "" : duration + " ч") + (Double.isFinite(energy) ? (duration.isEmpty() ? "" : " · ") + metric(energy, " кВт·ч", 1) : "");
+        String line = (duration.isEmpty() ? "" : duration.split(":").length >= 3 ? duration : duration + " ч") + (Double.isFinite(energy) ? (duration.isEmpty() ? "" : " · ") + metric(energy, " кВт·ч", 1) : "");
         sessLine.setText(line.isEmpty() ? "" : line + "  ›");
         sessLine.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
 
@@ -2575,7 +2576,6 @@ public class MainActivity extends Activity {
         LinearLayout c2 = card(box);
         c2.addView(tv("Оповещения", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
         field(c2, "Порог тока, А (ниже — тревога)", Prefs.THRESHOLD, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        field(c2, "Предупреждать при напряжении ниже, В (0 = выкл.)", Prefs.LOW_V, InputType.TYPE_CLASS_NUMBER);
         field(c2, "Предупреждать при напряжении выше, В (0 = выкл.)", Prefs.HIGH_V, InputType.TYPE_CLASS_NUMBER);
         field(c2, "Машина подключена, но не заряжается, минут (0 = выкл.)", Prefs.PLUGGED_MIN, InputType.TYPE_CLASS_NUMBER);
         field(c2, "Предупреждать о нагреве выше, °C (0 = выкл.)", Prefs.TEMP_MAX, InputType.TYPE_CLASS_NUMBER);

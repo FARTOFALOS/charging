@@ -210,7 +210,7 @@ public class MonitorService extends Service implements Runnable {
     private String lastStartCmd = null;
 
     // warnings / automations
-    private boolean lowVActive, highVActive, tempActive, pluggedAlerted;
+    private boolean highVActive, tempActive, pluggedAlerted;
     private long pluggedSince = 0;
     private boolean sagActive;
     private long sagSince = 0, okSince = 0;
@@ -774,13 +774,8 @@ public class MonitorService extends Service implements Runnable {
 
     private void checkWarnings(long now, double volts, double tempC, String state) {
         if (!Double.isNaN(volts) && volts > 50) {
-            double lo = Prefs.num(this, Prefs.LOW_V), hi = Prefs.num(this, Prefs.HIGH_V);
-            if (lo > 0) {
-                if (volts < lo && !lowVActive) {
-                    lowVActive = true;
-                    alert("⚠ Низкое напряжение сети", String.format(Locale.US, "%.0f В (предупреждение ниже %.0f В). Защита зарядки может отключить её.", volts, lo), "Low voltage");
-                } else if (volts > lo + 5) lowVActive = false;
-            }
+            // Low voltage is routine on this line (owner decision 2026-11-30): no alert.
+            double hi = Prefs.num(this, Prefs.HIGH_V);
             if (hi > 0) {
                 if (volts > hi && !highVActive) {
                     highVActive = true;
