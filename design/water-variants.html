@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Заливка под линией тока</title>
+<style>
+body{margin:0;background:#05060a;color:#e2e8f2;font:14px system-ui,sans-serif;padding:16px}
+.grid{display:grid;grid-template-columns:repeat(3,380px);gap:18px}
+.card{background:#0d121b;border-radius:20px;padding:12px 12px 8px}
+h3{margin:2px 4px 8px;font-size:15px;font-weight:600}
+p{margin:6px 4px 2px;color:#8f9aac;font-size:12px;line-height:1.35}
+canvas{display:block;width:356px;height:190px}
+</style></head><body>
+<div class="grid" id="g"></div>
+<script>
+const V=[
+ ["1 · Свечение (как было в «Авроре»)","Плотная светящаяся заливка от линии вниз, без текстуры."],
+ ["2 · Нити-волны (сейчас в приложении)","Горизонтальные синусоиды под линией, медленно плывут."],
+ ["3 · Вода с поверхностью","Под линией тонкая волнистая кромка, тело воды — градиент с бликами, которые колышутся."],
+ ["4 · Колба: жидкость и пузырьки","Как в варианте «Колбы»: уровень = ток, пузырьки поднимаются быстрее при большем токе."],
+ ["5 · Поток: вертикальные нити","Как «Строго 3 · Поток»: тонкие вертикальные нити, вверх бегут световые импульсы."],
+ ["6 · Глубина: слои волн","Несколько полупрозрачных волн разной скорости, как толща воды; к дну темнеет."],
+];
+const W=356,H=190,X0=6,X1=W-40,Y0=8,Y1=H-20,C='98,230,255';
+function series(){const a=[];for(let i=0;i<=120;i++){let v=14+Math.sin(i*.7)*.12;if(i>40&&i<44)v=10.5+ (i-40)*.6;if(i<6)v=i<3?0:14;a.push(v)}return a}
+const S=series();
+const yOf=v=>Y1-(Y1-Y0)*v/32, xOf=i=>X0+(X1-X0)*i/120;
+function base(c){c.fillStyle='#0d121b';c.fillRect(0,0,W,H);c.strokeStyle='rgba(255,255,255,.05)';c.fillStyle='#c3cad6';c.font='10px system-ui';
+ for(let v=0;v<=32;v+=4){const y=yOf(v);c.beginPath();c.moveTo(X0,y);c.lineTo(X1,y);c.stroke();c.fillText(v,X1+9,y+3.5)}
+ c.strokeStyle='rgba(255,255,255,.18)';c.beginPath();c.moveTo(X1,Y0);c.lineTo(X1,Y1);c.stroke()}
+function linePath(c){c.beginPath();S.forEach((v,i)=>i?c.lineTo(xOf(i),yOf(v)):c.moveTo(xOf(i),yOf(v)))}
+function areaClip(c){linePath(c);c.lineTo(X1,Y1);c.lineTo(X0,Y1);c.closePath();c.clip()}
+function line(c){c.lineJoin='round';linePath(c);c.strokeStyle=`rgba(${C},.25)`;c.lineWidth=5;c.stroke();linePath(c);c.strokeStyle=`rgb(${C})`;c.lineWidth=2;c.stroke();
+ c.setLineDash([5,3]);c.strokeStyle='rgba(255,196,107,.9)';c.lineWidth=1.5;c.beginPath();c.moveTo(X0,yOf(14));c.lineTo(X1,yOf(14));c.stroke();c.setLineDash([])}
+const top=yOf(14.2);
+const draw=[
+ (c,t)=>{const g=c.createLinearGradient(0,top,0,Y1);g.addColorStop(0,`rgba(${C},.45)`);g.addColorStop(1,`rgba(${C},0)`);c.fillStyle=g;c.fillRect(X0,Y0,X1-X0,Y1-Y0)},
+ (c,t)=>{const g=c.createLinearGradient(0,top,0,Y1);g.addColorStop(0,`rgba(${C},.34)`);g.addColorStop(1,`rgba(${C},.05)`);c.fillStyle=g;c.fillRect(X0,Y0,X1-X0,Y1-Y0);
+  const s=c.createLinearGradient(0,top,0,Y1);s.addColorStop(0,`rgba(${C},.9)`);s.addColorStop(1,`rgba(${C},.12)`);c.strokeStyle=s;c.lineWidth=1;
+  for(let y=Y1,r=0;y>Y0;y-=6,r++){c.beginPath();for(let x=X0;x<=X1;x+=2){const yy=y+2.2*Math.sin(2*Math.PI*(x+(r%2?-t:t)*9+r*4)/28);x==X0?c.moveTo(x,yy):c.lineTo(x,yy)}c.stroke()}},
+ (c,t)=>{const g=c.createLinearGradient(0,top,0,Y1);g.addColorStop(0,`rgba(${C},.38)`);g.addColorStop(.5,`rgba(40,120,160,.22)`);g.addColorStop(1,`rgba(10,40,70,.25)`);c.fillStyle=g;c.fillRect(X0,Y0,X1-X0,Y1-Y0);
+  c.strokeStyle=`rgba(${C},.7)`;c.lineWidth=1.2;c.beginPath();for(let x=X0;x<=X1;x+=2){const yy=top+7+2.5*Math.sin((x+t*20)/14)+1.2*Math.sin((x-t*13)/6);x==X0?c.moveTo(x,yy):c.lineTo(x,yy)}c.stroke();
+  for(let k=0;k<14;k++){const x=X0+((k*53+t*12*(k%3+1))%(X1-X0)),y=top+18+((k*37)%(Y1-top-24));c.strokeStyle=`rgba(200,245,255,${.10+.12*Math.sin(t*2+k)})`;c.lineWidth=1;c.beginPath();c.moveTo(x-9,y);c.quadraticCurveTo(x,y-3,x+9,y);c.stroke()}},
+ (c,t)=>{const g=c.createLinearGradient(0,top,0,Y1);g.addColorStop(0,`rgba(${C},.42)`);g.addColorStop(1,`rgba(${C},.10)`);c.fillStyle=g;c.fillRect(X0,Y0,X1-X0,Y1-Y0);
+  for(let k=0;k<26;k++){const x=X0+8+(k*41)%(X1-X0-16),sp=18+(k%4)*6,y=Y1-((t*sp+k*29)%(Y1-top));const r=1+(k%3)*.8;c.strokeStyle=`rgba(210,248,255,.55)`;c.lineWidth=1;c.beginPath();c.arc(x+Math.sin(t*3+k)*1.5,y,r,0,7);c.stroke()}},
+ (c,t)=>{const g=c.createLinearGradient(0,top,0,Y1);g.addColorStop(0,`rgba(${C},.22)`);g.addColorStop(1,`rgba(${C},.03)`);c.fillStyle=g;c.fillRect(X0,Y0,X1-X0,Y1-Y0);
+  for(let x=X0+3;x<X1;x+=5){c.strokeStyle=`rgba(${C},.28)`;c.lineWidth=1;c.beginPath();c.moveTo(x,top);c.lineTo(x,Y1);c.stroke();
+   const p=Y1-((t*40+x*3.7)%(Y1-top+30));const gg=c.createLinearGradient(0,p-14,0,p+14);gg.addColorStop(0,`rgba(${C},0)`);gg.addColorStop(.5,`rgba(220,250,255,.9)`);gg.addColorStop(1,`rgba(${C},0)`);c.strokeStyle=gg;c.beginPath();c.moveTo(x,p-14);c.lineTo(x,p+14);c.stroke()}},
+ (c,t)=>{for(let L=0;L<4;L++){const off=top+L*12,g=c.createLinearGradient(0,off,0,Y1);g.addColorStop(0,`rgba(${C},${.20-L*.03})`);g.addColorStop(1,`rgba(5,30,50,.35)`);c.fillStyle=g;c.beginPath();c.moveTo(X0,Y1);
+   for(let x=X0;x<=X1;x+=3)c.lineTo(x,off+3*Math.sin((x+t*(14+L*9)*(L%2?-1:1))/(18+L*5)));c.lineTo(X1,Y1);c.closePath();c.fill()}},
+];
+const cs=[];const g=document.getElementById('g');
+V.forEach((v,i)=>{const d=document.createElement('div');d.className='card';d.innerHTML=`<h3>${v[0]}</h3><canvas width="${W*2}" height="${H*2}"></canvas><p>${v[1]}</p>`;g.appendChild(d);cs.push(d.querySelector('canvas').getContext('2d'))});
+function frame(ms){const t=ms/1000;cs.forEach((c,i)=>{c.setTransform(2,0,0,2,0,0);base(c);c.save();areaClip(c);draw[i](c,t);c.restore();line(c)});requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></body></html>

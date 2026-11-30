@@ -335,7 +335,7 @@ public class MainActivity extends Activity {
         box.addView(hSub, lp(-1, -2, 4, 0, 4, 8));
 
         LinearLayout panelCard = vbox();
-        panelCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        panelCard.setPadding(dp(16), dp(12), dp(16), dp(10));
         panelCard.setBackground(round(0xFF0D121B, 22));
         nowPanel = new Pult.NowPanel(this);
         nowPanel.setOnPick(i -> { if (bigTrend != null) { bigTrend.setMetric(i); bigAt = 0; styleBigChips(); } showTab(2); });
@@ -396,7 +396,8 @@ public class MainActivity extends Activity {
         customRow.setVisibility(View.GONE);
         chartCard.addView(customRow, lp(-1, -2, 0, 8, 0, 0));
         trend = new Pult.TrendChart(this);
-        chartCard.addView(trend, lp(-1, -2, 0, 8, 0, 0));
+        trend.setHeightDp(170);
+        chartCard.addView(trend, lp(-1, -2, 0, 6, 0, 0));
         buildHomeCurrent(chartCard);
         box.addView(chartCard, lp(-1, -2, 0, 0, 0, 10));
         styleMetricChips();
@@ -767,6 +768,7 @@ public class MainActivity extends Activity {
         nowPanel.update(hasReading ? amps : Double.NaN, set, capA > 0 ? capA : 32, hasReading ? volts : Double.NaN,
                 lowV, highV, hasReading ? kw : Double.NaN, fresh, lost,
                 lost ? "НЕТ СВЯЗИ · " + age / 1000 + " с" : "", threshold);
+        trend.setLive(fresh && !lost);
         refreshTrend();
 
         CommandResult command = MonitorService.lastCommand;

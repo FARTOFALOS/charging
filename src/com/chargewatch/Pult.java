@@ -77,7 +77,7 @@ final class Pult {
         }
 
         @Override protected void onMeasure(int w, int h) {
-            setMeasuredDimension(MeasureSpec.getSize(w), (int) (300 * d));
+            setMeasuredDimension(MeasureSpec.getSize(w), (int) (196 * d));
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -95,7 +95,7 @@ final class Pult {
             float W = getWidth(), gap = 18 * d, usable = W - 2 * gap;
             float[] frac = {0.344f, 0.294f, 0.239f};
             float sum = frac[0] + frac[1] + frac[2], x = 0;
-            float top = 0, instTop = 66 * d, instBottom = getHeight() - 10 * d;
+            float top = 0, instTop = 62 * d, instBottom = getHeight() - 8 * d;
             for (int i = 0; i < 3; i++) {
                 float cw = usable * frac[i] / sum;
                 colLeft[i] = x; colRight[i] = x + cw;
@@ -117,7 +117,7 @@ final class Pult {
             double v = i == 0 ? amps : i == 1 ? volts : kw;
             double lo = i == 0 ? 0 : i == 1 ? 180 : 0, hi = i == 0 ? Math.max(32, maxA) : i == 1 ? 250 : 8;
             double lab = i == 0 ? 8 : i == 1 ? 10 : 2;
-            boolean bad = i == 0 ? lowCurrent : i == 1 && Double.isFinite(volts) && volts > 50 && (volts < lowV || volts > highV);
+            boolean bad = i == 0 ? lowCurrent : i == 1 && Double.isFinite(volts) && volts > highV;
             int base = i == 0 ? CYAN : i == 1 ? VIOLET : WHITE;
             int col = !live ? GREYC : bad ? (i == 0 ? ROSE : ORANGE) : base;
             float op = live ? 1f : 0.55f;
@@ -229,6 +229,15 @@ final class Pult {
         private final ArrayList<long[]> gaps = new ArrayList<>();
         private int cursor = -1;
         private long cursorT = -1;
+        private int heightDp = 300;
+        // Value scale set by dragging on the scale (TradingView style); NaN = default range.
+        private double vLo = Double.NaN, vHi = Double.NaN, dragLo, dragHi;
+        private float downX, downY;
+        private int gesture;                       // 0 none, 1 crosshair, 2 scale zoom, 3 vertical pan
+        private long lastScaleTap;
+        private boolean live;
+        private float wavePhase;
+        private long waveFrame;
         private final SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US), hms = new SimpleDateFormat("HH:mm:ss", Locale.US);
 
         TrendChart(Context c) {
@@ -237,7 +246,7 @@ final class Pult {
             setClickable(true);
         }
 
-        void setMetric(int m) { metric = m; cursor = -1; cursorT = -1; invalidate(); }
+        void setMetric(int m) { metric = m; cursor = -1; cursorT = -1; vLo = vHi = Double.NaN; invalidate(); }
         /** Puts the crosshair on the point nearest to time t (used when an event is tapped). */
         void cursorAt(long tt) {
             int best = -1; long bd = Long.MAX_VALUE;
@@ -245,6 +254,9 @@ final class Pult {
             cursor = best; cursorT = best >= 0 ? (long) pts.get(best)[0] : -1; invalidate();
         }
         int metric() { return metric; }
+        void setHeightDp(int h) { heightDp = h; requestLayout(); }
+        /** While live, the fill under the line moves as a slow wave. */
+        void setLive(boolean on) { if (live != on) { live = on; invalidate(); } }
         void setLimits(double maxA, double lowV, double highV) { this.maxA = maxA > 0 ? maxA : 32; this.lowV = lowV > 0 ? lowV : 207; this.highV = highV > 0 ? highV : 245; }
 
         /** Rebuilds the series for [from, to] from minute candles, refined by recent raw samples when the window is short. */
@@ -305,19 +317,58 @@ final class Pult {
             invalidate();
         }
 
-        private double lo() { return metric == V ? 180 : 0; }
-        private double hi() { return metric == I ? Math.max(32, maxA) : metric == V ? 250 : 8; }
-        private double step() { return metric == I ? 2 : metric == V ? 5 : 0.5; }
+        private double baseLo() { return metric == V ? 180 : 0; }
+        private double baseHi() { return metric == I ? Math.max(32, maxA) : metric == V ? 250 : 8; }
+        private double lo() { return Double.isFinite(vLo) ? vLo : baseLo(); }
+        private double hi() { return Double.isFinite(vHi) ? vHi : baseHi(); }
+        /** A round label step giving a label about every 16 dp for the visible range. */
+        private double step() {
+            double labels = Math.max(4, (getHeight() - 34 * d) / (16 * d));
+            double raw = (hi() - lo()) / labels;
+            double[] nice = {0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100};
+            for (double k : nice) if (k >= raw) return k;
+            return 100;
+        }
         private int color() { return metric == I ? CYAN : metric == V ? VIOLET : WHITE; }
         private String unit() { return metric == I ? " А" : metric == V ? " В" : " кВт"; }
 
-        @Override protected void onMeasure(int w, int h) { setMeasuredDimension(MeasureSpec.getSize(w), (int) (300 * d)); }
+        @Override protected void onMeasure(int w, int h) { setMeasuredDimension(MeasureSpec.getSize(w), (int) (heightDp * d)); }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
-            if (pts.isEmpty()) return true;
-            if (e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE) {
+            float x0 = 6 * d, x1 = getWidth() - 46 * d, y0 = 8 * d, y1 = getHeight() - 26 * d;
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
                 getParent().requestDisallowInterceptTouchEvent(true);
-                float x0 = 6 * d, x1 = getWidth() - 46 * d;
+                downX = e.getX(); downY = e.getY(); dragLo = lo(); dragHi = hi();
+                gesture = e.getX() > x1 ? 2 : 0;
+                if (gesture == 2) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastScaleTap < 320) { vLo = vHi = Double.NaN; gesture = 0; invalidate(); }
+                    lastScaleTap = now;
+                    return true;
+                }
+            }
+            if (action == MotionEvent.ACTION_MOVE && gesture == 2) {
+                // Drag up stretches the scale around its centre, drag down compresses it.
+                double factor = Math.exp((e.getY() - downY) / (140 * d));
+                double centre = (dragLo + dragHi) / 2, half = (dragHi - dragLo) / 2 * factor;
+                double minHalf = metric == V ? 1 : metric == I ? 0.25 : 0.05, maxHalf = (baseHi() - baseLo()) * 2;
+                half = Math.max(minHalf, Math.min(maxHalf, half));
+                vLo = centre - half; vHi = centre + half;
+                invalidate(); return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE && gesture == 0) {
+                float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
+                if (dx > 8 * d || dy > 8 * d) gesture = dy > dx && Double.isFinite(vLo) ? 3 : 1;
+            }
+            if (action == MotionEvent.ACTION_MOVE && gesture == 3) {
+                double shift = (e.getY() - downY) / Math.max(1, y1 - y0) * (dragHi - dragLo);
+                vLo = dragLo + shift; vHi = dragHi + shift;
+                invalidate(); return true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) { int g = gesture; gesture = 0; if (g >= 2) return true; }
+            if (pts.isEmpty()) return true;
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
                 long tt = from + (long) ((Math.max(x0, Math.min(x1, e.getX())) - x0) / (x1 - x0) * (to - from));
                 int best = 0; long bd = Long.MAX_VALUE;
                 for (int k = 0; k < pts.size(); k++) { long dd = Math.abs((long) pts.get(k)[0] - tt); if (dd < bd) { bd = dd; best = k; } }
@@ -336,15 +387,17 @@ final class Pult {
             t.setTextSize(10 * d); t.setColor(0xFFC3CAD6); t.setTextAlign(Paint.Align.LEFT);
             if (metric == V) {
                 float a = yOf(highV, lo, hi, y0, y1), b = yOf(lowV, lo, hi, y0, y1);
-                p.setStyle(Paint.Style.FILL); p.setColor(alpha(VIOLET, .07f)); c.drawRect(x0, a, x1, b, p); p.setStyle(Paint.Style.STROKE);
+                a = Math.max(y0, a); b = Math.min(y1, b);
+                if (b > a) { p.setStyle(Paint.Style.FILL); p.setColor(alpha(VIOLET, .07f)); c.drawRect(x0, a, x1, b, p); p.setStyle(Paint.Style.STROKE); }
             }
             // grid + right scale
             p.setColor(alpha(0xFFFFFFFF, .18f)); c.drawLine(x1, y0, x1, y1, p);
-            for (double v = lo; v <= hi + 1e-9; v += stp / 2) {
+            int every = 1; while ((y1 - y0) * stp * every / (hi - lo) < 15 * d) every++;
+            for (double v = Math.ceil(lo / (stp / 2) - 1e-9) * (stp / 2); v <= hi + 1e-9; v += stp / 2) {
                 boolean maj = Math.abs(v / stp - Math.round(v / stp)) < 1e-6;
                 float y = yOf(v, lo, hi, y0, y1);
                 p.setColor(alpha(0xFFFFFFFF, maj ? .6f : .3f)); c.drawLine(x1, y, x1 + (maj ? 6 : 3) * d, y, p);
-                if (maj) { p.setColor(alpha(0xFFFFFFFF, .05f)); c.drawLine(x0, y, x1, y, p); c.drawText(trim(v), x1 + 9 * d, y + 3.5f * d, t); }
+                if (maj && Math.round(v / stp) % every == 0) { p.setColor(alpha(0xFFFFFFFF, .05f)); c.drawLine(x0, y, x1, y, p); c.drawText(trim(v), x1 + 9 * d, y + 3.5f * d, t); }
             }
             // gaps (labels stacked so neighbours never overlap)
             float[] rowEnd = {-1e9f, -1e9f, -1e9f};
@@ -370,6 +423,7 @@ final class Pult {
                 c.drawText("Нет данных за это время", (x0 + x1) / 2, (y0 + y1) / 2, t);
                 t.setTextAlign(Paint.Align.LEFT); drawTime(c, x0, x1, H); return;
             }
+            c.save(); c.clipRect(x0, y0, x1 + 1, y1);
             // series (break where the time step jumps)
             line.reset(); area.reset();
             double typical = span / Math.max(1.0, pts.size());
@@ -382,11 +436,7 @@ final class Pult {
                 lastX = x;
             }
             if (pen) closeArea(lastX, startX, y1);
-            if (metric != V) {
-                p.setStyle(Paint.Style.FILL);
-                p.setShader(new LinearGradient(0, y0, 0, y1, alpha(col, .3f), alpha(col, 0f), Shader.TileMode.CLAMP));
-                c.drawPath(area, p); p.setShader(null);
-            }
+            drawWaveFill(c, col, x0, x1, y0, y1);
             p.setStyle(Paint.Style.STROKE); p.setStrokeJoin(Paint.Join.ROUND);
             p.setColor(alpha(col, .25f)); p.setStrokeWidth(5 * d); c.drawPath(line, p);
             p.setColor(col); p.setStrokeWidth(2 * d); c.drawPath(line, p);
@@ -417,6 +467,7 @@ final class Pult {
                 c.drawText(label, lx, y > y1 - 26 * d ? y - 9 * d : y + 17 * d, t);
                 t.setFakeBoldText(false); t.setTextSize(10 * d); t.setTextAlign(Paint.Align.LEFT);
             }
+            c.restore();
             drawTime(c, x0, x1, H);
             // crosshair
             if (cursor >= 0 && cursor < pts.size()) {
@@ -430,7 +481,7 @@ final class Pult {
                     c.drawLine(x0, y, x1, y, p); p.setPathEffect(null);
                     p.setStyle(Paint.Style.FILL); p.setColor(0xFF05060A); c.drawCircle(x, y, 4.5f * d, p);
                     p.setStyle(Paint.Style.STROKE); p.setColor(col); p.setStrokeWidth(2 * d); c.drawCircle(x, y, 4.5f * d, p);
-                    tag(c, x1 + 1, y, 45 * d, fmt(q[m], metric == P ? 2 : 1));
+                    tag(c, x1 + 1, Math.max(y0 + 9 * d, Math.min(y1 - 9 * d, y)), 45 * d, fmt(q[m], metric == P ? 2 : 1));
                     String note = metric == V ? "ток " + fmt(q[1], 1) + " А"
                             : metric == P ? "ток " + fmt(q[1], 1) + " А · сеть " + fmt(q[2], 0) + " В"
                             : (Double.isFinite(q[4]) ? "задано " + fmt(q[4], 0) + " А · " : "") + "сеть " + fmt(q[2], 0) + " В";
@@ -445,6 +496,38 @@ final class Pult {
                 t.setColor(0xFF05060A); t.setTextAlign(Paint.Align.CENTER); t.setFakeBoldText(true); c.drawText(time, tx + tw / 2, H - 7 * d, t);
                 t.setTextAlign(Paint.Align.LEFT); t.setFakeBoldText(false);
             }
+        }
+
+        /** Fill under the line: a level gradient crossed by horizontal sine threads that drift while live. */
+        private void drawWaveFill(Canvas c, int col, float x0, float x1, float y0, float y1) {
+            long nowNs = System.nanoTime();
+            float dt = waveFrame == 0 ? 0 : Math.min(0.1f, (nowNs - waveFrame) / 1e9f);
+            waveFrame = nowNs;
+            float period = 28 * d;
+            if (live) wavePhase = (wavePhase + dt * period / 3.2f) % period;
+            RectF bounds = new RectF(); area.computeBounds(bounds, false);
+            float gTop = Math.max(y0, bounds.top), gBot = Math.max(gTop + 1, y1);
+            c.save();
+            c.clipPath(area);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(0, gTop, 0, gBot, alpha(col, .34f), alpha(col, .05f), Shader.TileMode.CLAMP));
+            c.drawRect(x0, y0, x1, y1, p);
+            p.setShader(new LinearGradient(0, gTop, 0, gBot, alpha(col, .9f), alpha(col, .12f), Shader.TileMode.CLAMP));
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1 * d);
+            float amp = 2.2f * d, rowStep = 6 * d;
+            int row = 0;
+            for (float yy = y1; yy >= y0 - amp; yy -= rowStep, row++) {
+                Path w = new Path();
+                float shift = (row % 2 == 0 ? wavePhase : -wavePhase) + row * 4 * d;
+                for (float xx = x0; xx <= x1 + 2 * d; xx += 2 * d) {
+                    float wy = yy + amp * (float) Math.sin(2 * Math.PI * (xx + shift) / period);
+                    if (xx == x0) w.moveTo(xx, wy); else w.lineTo(xx, wy);
+                }
+                c.drawPath(w, p);
+            }
+            p.setShader(null);
+            c.restore();
+            if (live && isShown()) postInvalidateDelayed(33);
         }
 
         private void closeArea(float lastX, float startX, float y1) { area.lineTo(lastX, y1); area.lineTo(startX, y1); area.close(); }
@@ -466,7 +549,10 @@ final class Pult {
         }
 
         private float xOf(long tt, float x0, float x1) { return x0 + (x1 - x0) * (tt - from) / (float) Math.max(1, to - from); }
-        private float yOf(double v, double lo, double hi, float y0, float y1) { return (float) (y1 - (y1 - y0) * (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)); }
+        private float yOf(double v, double lo, double hi, float y0, float y1) {
+            double r = (v - lo) / (hi - lo);
+            return (float) (y1 - (y1 - y0) * Math.max(-0.5, Math.min(1.5, r)));
+        }
     }
 
     // ------------------------------------------------------------------ time lanes (History, Money)
@@ -600,7 +686,10 @@ final class Pult {
     }
 
     static String fmt(double v, int digits) { return Double.isFinite(v) ? String.format(new Locale("ru"), "%." + digits + "f", v) : "—"; }
-    static String trim(double v) { return Math.abs(v - Math.round(v)) < 1e-6 ? String.valueOf(Math.round(v)) : String.format(Locale.US, "%.1f", v); }
+    static String trim(double v) {
+        if (Math.abs(v - Math.round(v)) < 1e-6) return String.valueOf(Math.round(v));
+        return String.format(Locale.US, Math.abs(v * 10 - Math.round(v * 10)) < 1e-6 ? "%.1f" : "%.2f", v);
+    }
     static String durText(long ms) {
         long s = Math.round(ms / 1000.0);
         if (s < 60) return s + " с";
