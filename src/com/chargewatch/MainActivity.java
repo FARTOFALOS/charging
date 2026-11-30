@@ -221,7 +221,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); }
+    @Override protected void onResume() { super.onResume(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
     @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("selected_panel", tab); out.putInt("more_sub", moreSub); }
 
@@ -454,10 +454,87 @@ public class MainActivity extends Activity {
         modeDesc = tv("", 13, MUTED, false);
         mode.addView(modeDesc);
         flagSwitch(mode, "Вибрация управления", Prefs.CONTROL_HAPTICS);
+        mode.addView(tv("Скорость речи", 13, MUTED, true), lp(-1, -2, 0, 12, 0, 4));
+        LinearLayout rates = hbox();
+        String[] rNames = {"Медленно", "Спокойно", "Обычно"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView c = chip(rNames[i]);
+            rateChips[i] = c;
+            c.setOnClickListener(v -> { Prefs.get(this).edit().putFloat(Sound.PREF_RATE, RATES[idx]).apply(); Sound.applyVoice(this); styleRateChips(); testSound(); });
+            rates.addView(c, new LinearLayout.LayoutParams(0, dp(34), 1));
+        }
+        mode.addView(rates);
+        styleRateChips();
+        voiceLabel = tv("", 13, MUTED, false);
+        mode.addView(voiceLabel, lp(-1, -2, 0, 10, 0, 0));
+        Button nextVoice = pill("Другой голос", CARD2, TXT);
+        nextVoice.setOnClickListener(v -> {
+            java.util.List<String> list = Sound.voices();
+            if (list.isEmpty()) { Sound.warmUp(this); toast("Голоса загружаются, нажмите ещё раз"); return; }
+            int k = list.indexOf(Sound.currentVoice());
+            Prefs.get(this).edit().putString(Sound.PREF_VOICE, list.get((k + 1) % list.size())).apply();
+            Sound.applyVoice(this);
+            updateVoiceLabel();
+            Sound.stop();
+            Sound.speak(this, "This is a test. Voice alerts are on.");
+        });
         Button test = pill("Проверить звук", CARD2, TXT);
         test.setOnClickListener(v -> testSound());
-        mode.addView(test, lp(-1, dp(44), 0, 12, 0, 0));
+        LinearLayout vrow = hbox();
+        vrow.addView(nextVoice, new LinearLayout.LayoutParams(0, dp(44), 1));
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, dp(44), 1);
+        tl.leftMargin = dp(8);
+        vrow.addView(test, tl);
+        mode.addView(vrow, lp(-1, -2, 0, 8, 0, 0));
+        nextVoice.setTextSize(14); test.setTextSize(14); test.setSingleLine(true); nextVoice.setSingleLine(true);
+        Sound.onReady = this::updateVoiceLabel;
+        Sound.warmUp(this);
         updateModeUi();
+
+        LinearLayout dndCard = card(soundHolder);
+        dndCard.addView(tv("Тревоги при «Не беспокоить»", 15, TXT, true));
+        dndText = tv("", 13, MUTED, false);
+        dndCard.addView(dndText, lp(-1, -2, 0, 6, 0, 0));
+        dndBtn = pill("Разрешить", CARD2, TXT);
+        dndBtn.setOnClickListener(v -> {
+            try { startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); }
+            catch (Exception e) { toast("Откройте вручную: Настройки → Уведомления → Не беспокоить"); }
+        });
+        dndCard.addView(dndBtn, lp(-1, dp(44), 0, 10, 0, 0));
+        updateDndUi();
+    }
+
+    private static final float[] RATES = {0.65f, 0.8f, 1.0f};
+    private final TextView[] rateChips = new TextView[3];
+    private TextView voiceLabel, dndText;
+    private Button dndBtn;
+
+    private void styleRateChips() {
+        float r = Prefs.get(this).getFloat(Sound.PREF_RATE, 0.8f);
+        for (int i = 0; i < 3; i++) {
+            boolean on = Math.abs(RATES[i] - r) < 0.01f;
+            rateChips[i].setTextColor(on ? PULT_CYAN : MUTED);
+            rateChips[i].setBackground(on ? round(0x2662E6FF, 17) : null);
+        }
+    }
+
+    private void updateVoiceLabel() {
+        if (voiceLabel == null) return;
+        java.util.List<String> list = Sound.voices();
+        String cur = Sound.currentVoice();
+        int k = list.indexOf(cur);
+        voiceLabel.setText(cur.isEmpty() || k < 0 ? "Голос: системный" : "Голос " + (k + 1) + " из " + list.size() + (Sound.female(cur) ? " · женский" : ""));
+    }
+
+    private void updateDndUi() {
+        if (dndText == null) return;
+        boolean ok = getSystemService(android.app.NotificationManager.class).isNotificationPolicyAccessGranted();
+        dndText.setText(ok ? "Разрешено: уведомления о сбоях приходят и при «Не беспокоить»."
+                : "Сейчас «Не беспокоить» может заглушить уведомление. Разрешите доступ в настройках телефона.");
+        dndBtn.setVisibility(ok ? View.GONE : View.VISIBLE);
+        MonitorService.createChannels(this);
+        updateVoiceLabel();
     }
 
     private void styleMetricChips() {

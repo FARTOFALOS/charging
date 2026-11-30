@@ -44,7 +44,9 @@ public class MonitorService extends Service implements Runnable {
     // Read from a PC with: adb logcat -d -s ChargeWatch   (never logs the local key or the Telegram token)
     static final String TAG = "ChargeWatch";
     static final String CH_STATUS = "status";
-    static final String CH_ALERT = "alert_v4";
+    static final String CH_ALERT_PLAIN = "alert_v4", CH_ALERT_DND = "alert_v5";
+    /** Alert channel: the one that rings through «Не беспокоить» once the phone allows it. */
+    static String alertChannel(Context c) { return c.getSystemService(NotificationManager.class).isNotificationPolicyAccessGranted() ? CH_ALERT_DND : CH_ALERT_PLAIN; }
     static final int ID_STATUS = 1;
 
     static final long POLL_MS = 5000;
@@ -1043,12 +1045,16 @@ public class MonitorService extends Service implements Runnable {
         nm.deleteNotificationChannel("alert_v2");
         nm.deleteNotificationChannel("alert_v3");
         // Sound is produced by Sound.java (voice or looping melody) so it can be switched off; the channel only pops up and vibrates.
-        NotificationChannel a = new NotificationChannel(CH_ALERT, "Сбой зарядки", NotificationManager.IMPORTANCE_HIGH);
+        boolean dnd = nm.isNotificationPolicyAccessGranted();
+        // DND bypass can only be set when a channel is created, so the bypassing channel has its own id.
+        NotificationChannel a = new NotificationChannel(dnd ? CH_ALERT_DND : CH_ALERT_PLAIN, "Сбой зарядки", NotificationManager.IMPORTANCE_HIGH);
         a.setSound(null, null);
         a.enableVibration(true);
         a.setVibrationPattern(new long[]{0, 800, 300, 800, 300, 800});
         a.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        if (dnd) a.setBypassDnd(true);
         nm.createNotificationChannel(a);
+        if (dnd) nm.deleteNotificationChannel(CH_ALERT_PLAIN);
     }
 
     private PendingIntent openApp() {
@@ -1096,7 +1102,7 @@ public class MonitorService extends Service implements Runnable {
         History.event(System.currentTimeMillis(), "alert", title, text, evidence.toString());
         Intent silence = new Intent(this, MonitorService.class).setAction(ACTION_SILENCE);
         PendingIntent silencePi = PendingIntent.getService(this, 2, silence, PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, CH_ALERT)
+        Notification n = new Notification.Builder(this, alertChannel(this))
                 .setSmallIcon(android.R.drawable.stat_sys_warning)
                 .setContentTitle(title)
                 .setContentText(text)

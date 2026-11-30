@@ -251,7 +251,7 @@ final class Pult {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path line = new Path(), area = new Path();
         private int metric = I;
-        private long from, to;
+        private long from, to, reqFrom;
         private double maxA = 32, lowV = 207, highV = 245;
         private final ArrayList<double[]> pts = new ArrayList<>();      // t, I, V, P, setpoint
         private final ArrayList<long[]> gaps = new ArrayList<>();
@@ -273,7 +273,7 @@ final class Pult {
             setClickable(true);
         }
 
-        void setMetric(int m) { metric = m; cursor = -1; cursorT = -1; vLo = vHi = Double.NaN; invalidate(); }
+        void setMetric(int m) { metric = m; cursor = -1; cursorT = -1; vLo = vHi = Double.NaN; trimStart(); invalidate(); }
         /** Puts the crosshair on the point nearest to time t (used when an event is tapped). */
         void cursorAt(long tt) {
             int best = -1; long bd = Long.MAX_VALUE;
@@ -286,9 +286,9 @@ final class Pult {
 
         /** Rebuilds the series for [from, to] from minute candles, refined by recent raw samples when the window is short. */
         void setData(long from, long to, List<History.Candle> candles, List<double[]> recent, List<JSONObject> gapList) {
-            if (this.to - this.from != to - from) cursorT = -1;
+            if (this.to - this.reqFrom != to - from) cursorT = -1;
             cursor = -1;
-            this.from = from; this.to = to;
+            this.from = from; this.reqFrom = from; this.to = to;
             pts.clear(); gaps.clear();
             long span = Math.max(60000, to - from);
             if (span <= 30 * 60000L && recent != null && recent.size() > 2 && recent.get(0)[0] <= from + 60000) {
@@ -338,8 +338,21 @@ final class Pult {
                 long a = g.optLong("from"), b = g.optLong("to");
                 if (b > from && a < to) gaps.add(new long[]{a, b, g.optString("reason").contains("Мониторинг") ? 1 : 0});
             }
+            trimStart();
             if (cursorT >= 0) { long keep = cursorT; cursorAt(keep); }
             invalidate();
+        }
+
+        /** The window opens where this metric's data begins, not on the empty time before monitoring started. */
+        private void trimStart() {
+            from = reqFrom;
+            int m = metric + 1;
+            for (double[] q : pts) {
+                if (!Double.isFinite(q[m])) continue;
+                long first = (long) q[0];
+                if (first > reqFrom + 60000L) from = Math.max(reqFrom, first - Math.max(30000L, (to - first) / 40));
+                break;
+            }
         }
 
         private double baseLo() { return metric == V ? 180 : 0; }
@@ -434,7 +447,7 @@ final class Pult {
                 c.save(); c.clipRect(a, y0, b, y1);
                 for (float k = a - (y1 - y0); k < b; k += 5 * d) c.drawLine(k, y1, k + (y1 - y0), y0, p);
                 c.restore();
-                if (b - a > 2) {
+                if (b - a > 40 * d) {   // no label on a sliver at the window edge
                     t.setColor(0xFFFF9DB4); t.setTextAlign(Paint.Align.CENTER); t.setFakeBoldText(true);
                     String label = (g[2] == 1 ? "наблюдение выкл. " : "нет связи ") + durText(g[1] - g[0]);
                     float cxl = Math.max(x0 + 70 * d, Math.min(x1 - 70 * d, (a + b) / 2)), half = t.measureText(label) / 2;

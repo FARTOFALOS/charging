@@ -13,7 +13,7 @@ $W   = Join-Path $O ('apk-' + [guid]::NewGuid().ToString('N'))
 
 New-Item -ItemType Directory -Force "$W\classes", "$W\dex" | Out-Null
 
-# 1. manifest + (no) resources
+# 1. manifest + resources (launcher icon)
 $manifest = Join-Path $P 'AndroidManifest.xml'
 $outputApk = Join-Path $O 'ChargeWatch.apk'
 if ($Preview) {
@@ -22,13 +22,15 @@ if ($Preview) {
     $xml = $xml.Replace('android:name=".MainActivity"', 'android:name="com.chargewatch.MainActivity"')
     $xml = $xml.Replace('android:name=".MonitorService"', 'android:name="com.chargewatch.MonitorService"')
     $xml = $xml.Replace('android:allowBackup="false"', 'android:allowBackup="false" android:debuggable="true"')
-    $xml = $xml.Replace('android:label="Контроль зарядки"', 'android:label="ChargeWatch · Preview"')
+    $xml = $xml.Replace('android:label="Tesla Cat"', 'android:label="Tesla Cat · Preview"')
     $xml = $xml.Replace('<uses-permission android:name="android.permission.INTERNET" />', '')
     $manifest = Join-Path $W 'AndroidManifest.xml'
     Set-Content -LiteralPath $manifest -Value $xml -Encoding utf8
     $outputApk = Join-Path $O 'ChargeWatch-preview.apk'
 }
-& "$BT\aapt2.exe" link --manifest $manifest -I $AJ -o "$W\base.apk"
+& "$BT\aapt2.exe" compile --dir "$P\res" -o "$W\res.zip"
+if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
+& "$BT\aapt2.exe" link --manifest $manifest -I $AJ -o "$W\base.apk" "$W\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 failed' }
 
 # 2. compile Java

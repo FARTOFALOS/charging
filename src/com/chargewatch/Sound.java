@@ -44,9 +44,11 @@ final class Sound {
                 if (ttsFailed) { melody(app, false); return; }
                 if (tts == null) {
                     pending = phrase;
-                    tts = new TextToSpeech(app, new TextToSpeech.OnInitListener() {
+                    TextToSpeech.OnInitListener l = new TextToSpeech.OnInitListener() {
                         @Override public void onInit(int status) { onTtsInit(app, status); }
-                    });
+                    };
+                    // Google's engine has the softer voices; fall back to the phone default.
+                    tts = hasGoogleTts(app) ? new TextToSpeech(app, l, GOOGLE_TTS) : new TextToSpeech(app, l);
                     return;
                 }
                 if (!ttsReady) { pending = phrase; return; }
@@ -68,6 +70,8 @@ final class Sound {
             if (pending != null) { pending = null; melody(app, false); }
             return;
         }
+        ttsReady = true;
+        applyVoice(app);
         tts.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
@@ -78,6 +82,63 @@ final class Sound {
         });
         ttsReady = true;
         if (pending != null) { String p = pending; pending = null; speakNow(p); }
+        Runnable r = onReady; if (r != null) r.run();
+    }
+
+    /** Called on the main thread once the speech engine is ready (the settings screen refreshes its voice label). */
+    static volatile Runnable onReady;
+    static final String GOOGLE_TTS = "com.google.android.tts";
+    static final String PREF_VOICE = "tts_voice", PREF_RATE = "speech_rate";
+    /** Female English voices of Google's engine, softest first. */
+    private static final String[] FEMALE = {"en-us-x-sfg", "en-us-x-tpc", "en-us-x-iog", "en-us-x-iob", "en-gb-x-gba", "en-gb-x-rjs"};
+
+    private static boolean hasGoogleTts(Context c) {
+        try { c.getPackageManager().getPackageInfo(GOOGLE_TTS, 0); return true; } catch (Exception e) { return false; }
+    }
+
+    /** Offline English voices available for alerts, female ones first. */
+    static java.util.List<String> voices() {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        if (tts == null || !ttsReady) return out;
+        try {
+            for (android.speech.tts.Voice v : tts.getVoices()) {
+                if (v.isNetworkConnectionRequired() || !"eng".equals(v.getLocale().getISO3Language())) continue;
+                if (v.getFeatures() != null && v.getFeatures().contains("notInstalled")) continue;
+                out.add(v.getName());
+            }
+        } catch (Exception e) { Log.w(TAG, "voices", e); }
+        java.util.Collections.sort(out, (a, b) -> rank(a) != rank(b) ? rank(a) - rank(b) : a.compareTo(b));
+        return out;
+    }
+    static boolean female(String name) { return rank(name) < 100; }
+    private static int rank(String name) {
+        for (int i = 0; i < FEMALE.length; i++) if (name.startsWith(FEMALE[i])) return i;
+        return 100;
+    }
+
+    /** Speech rate (0.8 by default, calmer than normal) and voice (saved choice, else a female voice). */
+    static void applyVoice(Context c) {
+        if (tts == null || !ttsReady) return;
+        android.content.SharedPreferences p = Prefs.get(c);
+        tts.setSpeechRate(p.getFloat(PREF_RATE, 0.8f));
+        String want = p.getString(PREF_VOICE, "");
+        try {
+            java.util.List<String> list = voices();
+            if (!list.contains(want)) want = !list.isEmpty() && female(list.get(0)) ? list.get(0) : "";
+            if (!want.isEmpty()) for (android.speech.tts.Voice v : tts.getVoices()) if (v.getName().equals(want)) { tts.setVoice(v); break; }
+        } catch (Exception e) { Log.w(TAG, "voice", e); }
+    }
+    static String currentVoice() {
+        try { return tts != null && ttsReady && tts.getVoice() != null ? tts.getVoice().getName() : ""; } catch (Exception e) { return ""; }
+    }
+    /** Starts the speech engine so voices() can be listed. */
+    static void warmUp(Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        main.post(() -> {
+            if (tts != null || ttsFailed) return;
+            TextToSpeech.OnInitListener l = status -> onTtsInit(app, status);
+            tts = hasGoogleTts(app) ? new TextToSpeech(app, l, GOOGLE_TTS) : new TextToSpeech(app, l);
+        });
     }
 
     private static void speakNow(String phrase) {
