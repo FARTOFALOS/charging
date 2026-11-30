@@ -415,7 +415,23 @@ public class MainActivity extends Activity {
             startMonitoring(true);
             return true;
         });
-        box.addView(homeAction, lp(-1, dp(52), 0, 0, 0, 0));
+        // Main action and monitoring switch share one row so the Pult fits without scrolling.
+        LinearLayout actions = hbox();
+        homeAction.setTextSize(13);
+        homeAction.setSingleLine(true);
+        homeAction.setPadding(dp(4), 0, dp(4), 0);
+        homeAction.setMinWidth(0); homeAction.setMinimumWidth(0);
+        actions.addView(homeAction, new LinearLayout.LayoutParams(0, dp(46), 1));
+        toggleBtn = pill("Включить мониторинг", CARD2, TXT);
+        toggleBtn.setOnClickListener(v -> onToggle());
+        toggleBtn.setTextSize(13);
+        toggleBtn.setSingleLine(true);
+        toggleBtn.setPadding(dp(6), 0, dp(6), 0);
+        toggleBtn.setMinWidth(0); toggleBtn.setMinimumWidth(0);
+        LinearLayout.LayoutParams tgl = new LinearLayout.LayoutParams(0, dp(46), 1);
+        tgl.leftMargin = dp(8);
+        actions.addView(toggleBtn, tgl);
+        box.addView(actions, lp(-1, -2, 0, 0, 0, 0));
         silenceBtn = pill("Выключить звук тревоги", RED, BG);
         silenceBtn.setOnClickListener(v -> Sound.stop());
         box.addView(silenceBtn, lp(-1, -2, 0, 8, 0, 0));
@@ -423,14 +439,15 @@ public class MainActivity extends Activity {
         hCommand = tv("", 12, MUTED, false);
         box.addView(hCommand, lp(-1, -2, 4, 8, 4, 0));
 
-        LinearLayout journal = card(box);
-        journal.addView(tv("Включение и выключение", 14, TXT, true));
+        // Last charging start and stop: two short lines, no title (the ▲ ▼ marks say it).
+        LinearLayout journal = vbox();
+        journal.setBackground(round(GLASS, 18));
+        journal.setPadding(dp(14), dp(9), dp(14), dp(9));
         hEvent = tv("", 13, MUTED, false);
-        journal.addView(hEvent, lp(-1, -2, 0, 6, 0, 8));
+        hEvent.setLineSpacing(dp(2), 1f);
+        journal.addView(hEvent);
         journal.setOnClickListener(v -> showTab(5));
-        toggleBtn = pill("Включить мониторинг", CARD2, TXT);
-        toggleBtn.setOnClickListener(v -> onToggle());
-        box.addView(toggleBtn, lp(-1, -2, 0, 0, 0, 12));
+        box.addView(journal, lp(-1, -2, 0, 8, 0, 12));
 
         soundHolder = vbox();   // shown in Ещё → Настройки, not on the Pult
         LinearLayout mode = card(soundHolder);
@@ -901,7 +918,7 @@ public class MainActivity extends Activity {
                 controllable, spec, now);
         silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
         toggleBtn.setVisibility(running ? View.VISIBLE : View.GONE);
-        toggleBtn.setText("Выключить мониторинг");
+        toggleBtn.setText("Выкл. мониторинг");
         if (!History.storageError().isEmpty()) hEvent.setText(History.storageError());
         else if (now - onOffAt >= 10000) { onOffAt = now; hEvent.setText(lastOnOff(now)); }
     }
