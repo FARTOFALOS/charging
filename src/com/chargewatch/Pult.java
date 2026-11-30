@@ -31,6 +31,34 @@ final class Pult {
 
     interface OnPick { void pick(int index); }
 
+    // ------------------------------------------------------------------ background light
+
+    /** Near-black background lit by three soft pools of light. The top pool follows the charging state,
+     *  so the screen itself hints at what is happening; the others carry the current and voltage colours. */
+    static final class Glow extends android.graphics.drawable.Drawable {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int state = 0xFF4E7BFF;
+        void setState(int color) { if (color != state) { state = color; invalidateSelf(); } }
+
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect b = getBounds();
+            float W = b.width(), H = b.height();
+            c.drawColor(0xFF05060A);
+            pool(c, W * .18f, H * .07f, W * .75f, alpha(state, .26f));
+            pool(c, W * .95f, H * .52f, W * .70f, alpha(VIOLET, .13f));
+            pool(c, W * .15f, H * .98f, W * .65f, alpha(0xFF2F6BFF, .14f));
+        }
+        private void pool(Canvas c, float x, float y, float r, int color) {
+            p.setShader(new android.graphics.RadialGradient(x, y, r, new int[]{color, alpha(color, ((color >>> 24) / 255f) * .35f), 0},
+                    new float[]{0, .45f, 1}, Shader.TileMode.CLAMP));
+            c.drawCircle(x, y, r, p);
+            p.setShader(null);
+        }
+        @Override public void setAlpha(int a) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.OPAQUE; }
+    }
+
     // ------------------------------------------------------------------ live panel ("Микс В")
 
     /** Three instruments: current as rising sine threads, voltage as dashed lines with a 10 s spread band,

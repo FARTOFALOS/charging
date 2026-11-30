@@ -97,6 +97,9 @@ public class MainActivity extends Activity {
     private ProgressBar sessBar;
     private Button toggleBtn, silenceBtn;
     private Switch modeSw;
+    private Pult.Glow glow;
+    /** Translucent card: the background light shows through. */
+    static final int GLASS = 0x0DFFFFFF;
     private LinearLayout soundHolder;
     private boolean modeBinding;
     // control
@@ -145,12 +148,13 @@ public class MainActivity extends Activity {
         Prefs.migrate(this);
         History.init(this);
         applyExtras(getIntent());
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(CARD);
+        getWindow().setStatusBarColor(0xFF05060A);
+        getWindow().setNavigationBarColor(0xFF05060A);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        glow = new Pult.Glow();
+        root.setBackground(glow);
 
         LinearLayout brand = hbox();
         brand.setGravity(Gravity.CENTER_VERTICAL);
@@ -171,7 +175,7 @@ public class MainActivity extends Activity {
 
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(0xFF0C131F);
+        nav.setBackgroundColor(0xB305060A);
         nav.setPadding(dp(10), dp(4), dp(10), dp(3));
         View navRule = new View(this);
         navRule.setBackgroundColor(0xFF1C293A);
@@ -337,7 +341,7 @@ public class MainActivity extends Activity {
 
         LinearLayout panelCard = vbox();
         panelCard.setPadding(dp(16), dp(12), dp(16), dp(10));
-        panelCard.setBackground(round(0xFF0D121B, 22));
+        panelCard.setBackground(round(GLASS, 22));
         nowPanel = new Pult.NowPanel(this);
         nowPanel.setOnPick(i -> { if (bigTrend != null) { bigTrend.setMetric(i); bigAt = 0; styleBigChips(); } showTab(2); });
         panelCard.addView(nowPanel, new LinearLayout.LayoutParams(-1, -2));
@@ -345,7 +349,7 @@ public class MainActivity extends Activity {
 
         LinearLayout chartCard = vbox();
         chartCard.setPadding(dp(12), dp(12), dp(12), dp(12));
-        chartCard.setBackground(round(0xFF0D121B, 22));
+        chartCard.setBackground(round(GLASS, 22));
         LinearLayout metrics = hbox();
         String[] mNames = {"Ток", "Сеть", "кВт"};
         for (int i = 0; i < 3; i++) {
@@ -743,6 +747,7 @@ public class MainActivity extends Activity {
         }
         if (!bad && !liveWarning.isEmpty()) detail = liveWarning;
         dot.setBackground(oval(color));
+        if (glow != null) glow.setState(color == GREEN ? PULT_CYAN : color == RED ? 0xFFFF5A7A : color == AMBER ? 0xFFFFB36B : 0xFF4E7BFF);
         hTitle.setText(title);
         connectionText.setText(fresh && MonitorService.observationOnly ? link + " · только чтение" : link);
         connectionText.setClickable(running && MonitorService.observationOnly);
@@ -798,7 +803,7 @@ public class MainActivity extends Activity {
 
     // ================================================================== redesigned tabs
 
-    private static final int PANEL_BG = 0xFF0D121B;
+    private static final int PANEL_BG = GLASS;
 
     private LinearLayout darkCard(LinearLayout parent) {
         LinearLayout c = vbox();
@@ -2827,6 +2832,7 @@ public class MainActivity extends Activity {
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
         if (color == CARD || color == CARD2) g.setStroke(dp(1), 0xFF253541);
+        if (color == GLASS) g.setStroke(dp(1), 0x17FFFFFF);
         return g;
     }
 
@@ -2889,7 +2895,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout card(LinearLayout parent) {
         LinearLayout c = vbox();
-        c.setBackground(round(CARD, 20));
+        c.setBackground(round(GLASS, 20));
         c.setPadding(dp(16), dp(14), dp(16), dp(14));
         parent.addView(c, lp(-1, -2, 0, 0, 0, 12));
         return c;
