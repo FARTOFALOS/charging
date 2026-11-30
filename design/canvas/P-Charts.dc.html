@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Графики</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Tektur:wght@400;500;600;700&family=Martian+Mono:wght@200;300;400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#030405}
+a{color:#29E3FF}a:hover{color:#8EF1FF}
+.mm{font-family:'Martian Mono',monospace;font-variant-numeric:tabular-nums}
+.lb{font-family:Tektur,sans-serif;font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:#7F8B94;font-weight:500}
+.pn{background:#090C0F;border:1px solid #161B21;border-radius:6px}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:5px;padding:9px 0 6px;text-decoration:none;color:#7F8B94;font-family:Tektur,sans-serif;font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+input.scr{-webkit-appearance:none;appearance:none;width:100%;height:28px;margin:0;background:transparent;cursor:pointer}
+input.scr::-webkit-slider-runnable-track{height:2px;background:#1E262E}
+input.scr::-moz-range-track{height:2px;background:#1E262E}
+input.scr::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-8px;border-radius:50%;background:#030405;border:2px solid #EAF2F2}
+input.scr::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#030405;border:2px solid #EAF2F2}
+.ev{display:grid;grid-template-columns:52px 10px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;padding:10px 12px;border:0;border-top:1px solid #12171C;background:transparent;color:#EAF2F2;text-align:left;cursor:pointer;font-family:Tektur,sans-serif}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#030405;color:#EAF2F2;font-family:Tektur,sans-serif;display:flex;flex-direction:column;gap:8px;overflow:hidden">
+
+<header style="padding:16px 16px 0;display:flex;justify-content:space-between;align-items:baseline">
+  <span style="font-size:13px;font-weight:700;letter-spacing:.32em">ГРАФИКИ</span>
+  <span class="mm" style="font-size:10px;color:#9AA6AF">30.11 · 20:00 → 21:42</span>
+</header>
+
+<div style="margin:4px 16px 0;display:flex;gap:6px">
+  <sc-for list="{{tabs}}" as="t" hint-placeholder-count="3">
+    <button type="button" onClick="{{t.pick}}" style="flex:1;height:34px;border-radius:4px;border:1px solid {{t.bd}};background:{{t.bg}};color:{{t.fg}};font:600 11px Tektur,sans-serif;letter-spacing:.14em;cursor:pointer">{{t.label}}</button>
+  </sc-for>
+</div>
+
+<section class="pn" style="margin:0 16px;padding:10px 10px 4px">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:0 4px">
+    <div style="display:flex;flex-direction:column;gap:2px">
+      <span class="mm" style="font-size:11px;color:#9AA6AF">{{curT}}</span>
+      <span><span class="mm" style="font-size:30px;font-weight:300;color:{{col}}">{{curV}}</span><span style="font-size:13px;color:#9AA6AF"> {{unit}}</span></span>
+    </div>
+    <div class="mm" style="display:grid;grid-template-columns:auto auto;column-gap:8px;row-gap:2px;font-size:10px;color:#9AA6AF;text-align:right;padding-top:2px">
+      <span>ток</span><span style="color:#29E3FF">{{rI}} А</span>
+      <span>сеть</span><span style="color:#FFC247">{{rV}} В</span>
+      <span>мощн.</span><span style="color:#EAF2F2">{{rP}} кВт</span>
+      <span>уставка</span><span style="color:#EAF2F2">{{rS}} А</span>
+    </div>
+  </div>
+  <svg width="350" height="206" viewBox="0 0 350 206" role="img" aria-label="График выбранного показателя" style="display:block;margin-top:6px">
+    <defs><linearGradient id="ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{{col}}" stop-opacity=".22"></stop><stop offset="1" stop-color="{{col}}" stop-opacity="0"></stop></linearGradient></defs>
+    <path d="M30 8H346M30 56H346M30 104H346M30 152H346M30 184H346" stroke="#12181E"></path>
+    <text x="26" y="12" fill="#5E6A73" font-size="8" text-anchor="end" font-family="Martian Mono">{{y0}}</text>
+    <text x="26" y="60" fill="#5E6A73" font-size="8" text-anchor="end" font-family="Martian Mono">{{y1}}</text>
+    <text x="26" y="108" fill="#5E6A73" font-size="8" text-anchor="end" font-family="Martian Mono">{{y2}}</text>
+    <text x="26" y="156" fill="#5E6A73" font-size="8" text-anchor="end" font-family="Martian Mono">{{y3}}</text>
+    <text x="26" y="188" fill="#5E6A73" font-size="8" text-anchor="end" font-family="Martian Mono">{{y4}}</text>
+    <path d="{{area}}" fill="url(#ar)"></path>
+    <path d="{{spP}}" stroke="#EAF2F2" stroke-width="1" stroke-dasharray="3 4" fill="none" opacity="{{spOp}}"></path>
+    <path d="{{line}}" stroke="{{col}}" stroke-width="1.8" fill="none" stroke-linejoin="round"></path>
+    <circle cx="{{m1x}}" cy="{{m1y}}" r="4" fill="none" stroke="#FF4D5E" stroke-width="1.5"></circle>
+    <text x="{{m1lx}}" y="{{m1ly}}" fill="#FF6B78" font-size="9" font-family="Martian Mono">{{m1t}}</text>
+    <circle cx="{{m2x}}" cy="{{m2y}}" r="4" fill="none" stroke="#FF4D5E" stroke-width="1.5"></circle>
+    <text x="{{m2lx}}" y="{{m2ly}}" fill="#FF6B78" font-size="9" font-family="Martian Mono">{{m2t}}</text>
+    <line x1="{{cx}}" y1="8" x2="{{cx}}" y2="184" stroke="#EAF2F2" stroke-width="1" opacity=".6"></line>
+    <circle cx="{{cx}}" cy="{{cy}}" r="4" fill="#030405" stroke="#EAF2F2" stroke-width="2"></circle>
+    <text x="30" y="200" fill="#5E6A73" font-size="8" font-family="Martian Mono">{{x0}}</text>
+    <text x="188" y="200" fill="#5E6A73" font-size="8" text-anchor="middle" font-family="Martian Mono">{{x1}}</text>
+    <text x="346" y="200" fill="#5E6A73" font-size="8" text-anchor="end" font-family="Martian Mono">{{x2}}</text>
+  </svg>
+  <div style="padding:0 4px 0 28px"><label for="scr" class="lb" style="position:absolute;left:-9999px">Курсор времени</label><input id="scr" class="scr" type="range" min="0" max="{{maxK}}" step="1" value="{{k}}" onChange="{{onK}}"></div>
+</section>
+
+<div style="margin:0 16px;display:flex;gap:6px">
+  <sc-for list="{{ranges}}" as="r" hint-placeholder-count="3">
+    <button type="button" onClick="{{r.pick}}" style="flex:1;height:30px;border-radius:4px;border:1px solid {{r.bd}};background:transparent;color:{{r.fg}};font:500 11px 'Martian Mono',monospace;cursor:pointer">{{r.label}}</button>
+  </sc-for>
+</div>
+
+<section class="pn" style="margin:0 16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">
+  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px"><span class="lb">Мин</span><span class="mm" style="font-size:15px;color:#FF6B78">{{mn}}</span></div>
+  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px;border-left:1px solid #161B21"><span class="lb">Средн</span><span class="mm" style="font-size:15px">{{av}}</span></div>
+  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:3px;border-left:1px solid #161B21"><span class="lb">Макс</span><span class="mm" style="font-size:15px">{{mx}}</span></div>
+</section>
+
+<section class="pn" style="margin:0 16px;overflow:hidden">
+  <div class="lb" style="padding:10px 12px 8px">Просадки · нажмите, чтобы перейти</div>
+  <button type="button" class="ev" onClick="{{goDip}}"><span class="mm" style="font-size:11px;color:#9AA6AF">20:47</span><span style="width:8px;height:8px;background:#FF4D5E;box-shadow:0 0 8px #FF4D5E"></span><span style="font-size:13px">Ток 27.6 → 2.1 А<br><span class="mm" style="font-size:10px;color:#7F8B94">связь была · 75 с</span></span><span style="color:#7F8B94">›</span></button>
+  <button type="button" class="ev" onClick="{{goSag}}"><span class="mm" style="font-size:11px;color:#9AA6AF">21:02</span><span style="width:8px;height:8px;background:#FFC247"></span><span style="font-size:13px">Сеть 218 → {{vminS}} В<br><span class="mm" style="font-size:10px;color:#7F8B94">ток не менялся · 40 с</span></span><span style="color:#7F8B94">›</span></button>
+  <button type="button" class="ev" onClick="{{goSet}}"><span class="mm" style="font-size:11px;color:#9AA6AF">21:15</span><span style="width:8px;height:8px;background:#EAF2F2;transform:rotate(45deg)"></span><span style="font-size:13px">Уставка 28 → 30 А<br><span class="mm" style="font-size:10px;color:#7F8B94">вручную · принято за 2 с</span></span><span style="color:#7F8B94">›</span></button>
+</section>
+
+<nav class="nav" style="margin-top:auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 8px 12px;border-top:1px solid #12171C">
+  <a href="Main.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z" stroke-linejoin="round"></path></svg>Пульт</a>
+  <a href="P-Charts.dc.html" style="color:#29E3FF;border-top:2px solid #29E3FF;margin-top:-1px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 17l5-6 4 3 5-8 4 5"></path></svg>Графики</a>
+  <a href="P-Money.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 20V11M10 20V6M15 20v-6M20 20V9"></path></svg>Деньги</a>
+  <a href="#"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"></path></svg>Журнал</a>
+  <a href="P-Raw.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"></circle><circle cx="12" cy="12" r="1.7"></circle><circle cx="19" cy="12" r="1.7"></circle></svg>Ещё</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { m: 'I', r: 'all', k: 47 }; }
+  renderVals() {
+    const { m, r } = this.state, T = 103;
+    const I = [], V = [], P = [], S = [];
+    for (let t = 0; t < T; t++) {
+      let i = t < 1 ? 0 : t < 2 ? 14 : (t < 75 ? 27.6 : 28.6) + 0.35 * Math.sin(t * 0.7) + 0.2 * Math.sin(t * 2.3);
+      if (t === 47) i = 2.1; if (t === 48) i = 9.4;
+      const v = 218 + 2 * Math.sin(t * 0.3) + 1.2 * Math.sin(t * 1.7) - 28 * Math.exp(-Math.pow((t - 62) / 4, 2)) + (t === 47 ? 9 : 0);
+      I.push(i); V.push(v); P.push(i * v / 1000); S.push(t < 75 ? 28 : 30);
+    }
+    const from = r === '15' ? T - 15 : r === '60' ? T - 60 : 0, n = T - from;
+    const k = Math.max(0, Math.min(n - 1, this.state.k - from));
+    const C = {
+      I: { d: I, lo: 0, hi: 32, col: '#29E3FF', unit: 'А', dec: 1, ys: ['32', '24', '16', '8', '2'] },
+      V: { d: V, lo: 180, hi: 240, col: '#FFC247', unit: 'В', dec: 1, ys: ['240', '225', '210', '195', '187'] },
+      P: { d: P, lo: 0, hi: 8, col: '#EAF2F2', unit: 'кВт', dec: 2, ys: ['8', '6', '4', '2', '0.5'] }
+    }[m];
+    const x = j => 30 + 316 * j / Math.max(1, n - 1);
+    const y = v => 184 - 176 * (v - C.lo) / (C.hi - C.lo);
+    const seg = C.d.slice(from);
+    let line = '';
+    seg.forEach((v, j) => { line += (j ? 'L' : 'M') + x(j).toFixed(1) + ' ' + Math.min(184, y(v)).toFixed(1) + ' '; });
+    let spP = '';
+    S.slice(from).forEach((v, j) => { spP += (j ? 'L' : 'M') + x(j).toFixed(1) + ' ' + y(v).toFixed(1) + ' '; });
+    const tm = t => { const mm = t; return String(20 + Math.floor(mm / 60)).padStart(2, '0') + ':' + String(mm % 60).padStart(2, '0'); };
+    const mark = (t, txt) => {
+      if (t < from) return { x: -20, y: -20, lx: -200, ly: -20, t: '' };
+      const j = t - from, px = x(j), py = Math.min(184, y(C.d[t]));
+      const lx = px > 250 ? px - 92 : px + 8;
+      return { x: px.toFixed(1), y: py.toFixed(1), lx: lx.toFixed(1), ly: (py > 150 ? py - 8 : py + 14).toFixed(1), t: txt };
+    };
+    const vmin = Math.min.apply(null, V);
+    const a = m === 'V' ? mark(62, vmin.toFixed(1) + ' В · 21:02') : mark(47, (m === 'I' ? '2.1 А' : P[47].toFixed(2) + ' кВт') + ' · 20:47');
+    const b = m === 'V' ? mark(47, V[47].toFixed(0) + ' В ↑ · 20:47') : { x: -20, y: -20, lx: -200, ly: -20, t: '' };
+    const valid = seg.slice(r === 'all' ? 2 : 0);
+    const mn = Math.min.apply(null, valid), mx = Math.max.apply(null, valid), av = valid.reduce((s, v) => s + v, 0) / valid.length;
+    const gt = from + k;
+    const tabs = [['I', 'ТОК'], ['V', 'СЕТЬ'], ['P', 'МОЩНОСТЬ']].map(q => ({
+      label: q[1], pick: () => this.setState({ m: q[0] }),
+      bg: m === q[0] ? '#0E1A20' : 'transparent', fg: m === q[0] ? '#EAF2F2' : '#7F8B94', bd: m === q[0] ? '#29E3FF' : '#1A2129'
+    }));
+    const ranges = [['15', '15 мин'], ['60', '1 ч'], ['all', 'сессия']].map(q => ({
+      label: q[1], pick: () => this.setState({ r: q[0] }),
+      fg: r === q[0] ? '#EAF2F2' : '#7F8B94', bd: r === q[0] ? '#EAF2F2' : '#1A2129'
+    }));
+    const go = t => () => this.setState({ k: t, r: 'all' });
+    const f = v => v.toFixed(C.dec);
+    return {
+      tabs, ranges, line, area: line + 'L346 184 L30 184 Z', spP, spOp: m === 'I' ? 0.7 : 0, col: C.col, unit: C.unit,
+      y0: C.ys[0], y1: C.ys[1], y2: C.ys[2], y3: C.ys[3], y4: C.ys[4],
+      x0: tm(from), x1: tm(from + Math.floor((n - 1) / 2)), x2: tm(T - 1),
+      m1x: a.x, m1y: a.y, m1lx: a.lx, m1ly: a.ly, m1t: a.t, m2x: b.x, m2y: b.y, m2lx: b.lx, m2ly: b.ly, m2t: b.t,
+      cx: x(k).toFixed(1), cy: Math.min(184, y(seg[k])).toFixed(1), k, maxK: n - 1,
+      onK: e => this.setState({ k: from + parseInt(e.target.value, 10) }),
+      curT: '30.11 · ' + tm(gt) + ':00', curV: f(seg[k]),
+      rI: I[gt].toFixed(1), rV: V[gt].toFixed(1), rP: P[gt].toFixed(2), rS: S[gt],
+      mn: f(mn) + ' ' + C.unit, av: f(av) + ' ' + C.unit, mx: f(mx) + ' ' + C.unit,
+      vminS: vmin.toFixed(1),
+      goDip: () => this.setState({ k: 47, r: 'all', m: 'I' }), goSag: () => this.setState({ k: 62, r: 'all', m: 'V' }), goSet: go(75)
+    };
+  }
+}
+</script>
+</body>
+</html>

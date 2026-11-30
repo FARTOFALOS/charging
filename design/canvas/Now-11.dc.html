@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Сейчас — зигзаг</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#05060A}
+a{color:#62E6FF}a:hover{color:#B5F3FF}
+.n{font-family:Manrope,sans-serif;font-variant-numeric:tabular-nums}
+.cap{font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:#8F9AAC;font-weight:600}
+.gl{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);border-radius:22px;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 18px 40px rgba(0,0,0,.35)}
+.demo{height:30px;padding:0 10px;border-radius:15px;font:600 11px Manrope,sans-serif;cursor:pointer}
+.col{display:flex;flex-direction:column;gap:4px;text-decoration:none;color:inherit;min-width:0}
+.br{position:absolute;width:7px;height:7px;border-color:rgba(255,255,255,.5);border-style:solid;border-width:0}
+.vth{-webkit-mask-image:repeating-linear-gradient(90deg,#000 0 1px,transparent 1px 4px);mask-image:repeating-linear-gradient(90deg,#000 0 1px,transparent 1px 4px)}
+.dotm{-webkit-mask-image:radial-gradient(circle,#000 0 .9px,transparent 1.3px);mask-image:radial-gradient(circle,#000 0 .9px,transparent 1.3px);-webkit-mask-size:4px 4px;mask-size:4px 4px}
+.hdm{-webkit-mask-image:repeating-linear-gradient(90deg,#000 0 6px,transparent 6px 9px);mask-image:repeating-linear-gradient(90deg,#000 0 6px,transparent 6px 9px)}
+.pulse{background-image:linear-gradient(0deg,rgba(255,255,255,0) 0,rgba(255,255,255,0) 40%,rgba(255,255,255,.85) 50%,rgba(255,255,255,0) 60%,rgba(255,255,255,0) 100%);background-size:100% 64px;animation:up linear infinite}
+@keyframes up{from{background-position:0 0}to{background-position:0 -64px}}
+@keyframes dash{from{background-position:0 0}to{background-position:0 -14px}}
+@keyframes d8{from{background-position:0 0}to{background-position:0 -8px}}
+@keyframes shift{from{transform:translateY(0)}to{transform:translateY(-12px)}}
+@keyframes scan{0%{bottom:0;opacity:0}12%{opacity:1}88%{opacity:1}100%{bottom:100%;opacity:0}}
+</style>
+</helmet>
+<div style="width:390px;height:400px;box-sizing:border-box;background:#05060A;color:#F2F5FA;font-family:Manrope,sans-serif;position:relative;overflow:hidden">
+<div aria-hidden="true" style="position:absolute;left:-160px;top:-180px;width:460px;height:460px;border-radius:50%;background:radial-gradient(circle,rgba(56,110,255,.18) 0%,rgba(56,110,255,0) 65%)"></div>
+
+<div style="position:relative;padding:16px 14px 0;display:flex;flex-direction:column;gap:14px">
+<section class="gl" style="position:relative;padding:16px 18px 16px">
+  <sc-if value="{{lost}}" hint-placeholder-val="{{ false }}"><span class="n" style="position:absolute;right:18px;top:16px;font-size:10px;letter-spacing:.12em;font-weight:700;color:#FF9DB4">НЕТ СВЯЗИ · {{lostFor}}</span></sc-if>
+  <div style="display:flex;justify-content:space-between;align-items:flex-end">
+    <sc-for list="{{g}}" as="c" hint-placeholder-count="3">
+      <a class="col" href="{{c.href}}" aria-label="{{c.aria}}" style="width:{{c.W}}px;opacity:{{c.op}}">
+        <span class="cap">{{c.name}}</span>
+        <span class="n" style="font-size:{{c.fs}}px;font-weight:300;line-height:1.05;letter-spacing:-.02em;color:{{c.vc}}">{{c.val}}</span>
+        <div style="position:relative;height:200px;margin-top:8px">
+          <sc-for list="{{c.labels}}" as="lb" hint-placeholder-count="5"><span class="n" style="position:absolute;left:0;width:20px;bottom:{{lb.b}}%;transform:translateY(50%);text-align:right;font-size:9px;line-height:1;color:#7F8A9C">{{lb.t}}</span></sc-for>
+          <div style="position:absolute;left:24px;right:8px;top:0;bottom:0;border:1px solid rgba(255,255,255,.09);border-radius:2px;background:rgba(255,255,255,.015)">
+            <span class="br" style="left:-1px;top:-1px;border-top-width:1px;border-left-width:1px"></span>
+            <span class="br" style="right:-1px;top:-1px;border-top-width:1px;border-right-width:1px"></span>
+            <span class="br" style="left:-1px;bottom:-1px;border-bottom-width:1px;border-left-width:1px"></span>
+            <span class="br" style="right:-1px;bottom:-1px;border-bottom-width:1px;border-right-width:1px"></span>
+            <sc-for list="{{c.ticks}}" as="tk" hint-placeholder-count="9"><span style="position:absolute;left:0;bottom:{{tk.b}}%;width:{{tk.w}}px;height:1px;background:{{tk.c}}"></span></sc-for>
+            <div style="position:absolute;left:0;right:0;bottom:{{c.nB}}%;height:{{c.nH}}%;border-top:1px dashed rgba(185,162,255,.6);border-bottom:1px dashed rgba(185,162,255,.6);background:rgba(185,162,255,.04);opacity:{{c.nO}}"></div>
+
+            <div style="position:absolute;left:2px;right:2px;bottom:0;height:{{c.h}}%;overflow:hidden;transition:height .8s cubic-bezier(.2,.8,.2,1)">
+              <sc-if value="{{c.tVT}}" hint-placeholder-val="{{ false }}">
+                <div class="vth" style="position:absolute;inset:0;background:linear-gradient(0deg,rgba({{c.rgb}},.25),rgba({{c.rgb}},.72))"></div>
+                <div class="vth pulse" style="position:absolute;inset:0;animation-duration:{{c.dur}}s;animation-play-state:{{play}};opacity:{{c.mO}}"></div>
+              </sc-if>
+              <sc-if value="{{c.tHH}}" hint-placeholder-val="{{ false }}">
+                <div style="position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba({{c.rgb}},.42) 0 1px,transparent 1px 3px),linear-gradient(0deg,rgba({{c.rgb}},.03),rgba({{c.rgb}},.22))"></div>
+                <span style="position:absolute;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.8),transparent);animation:scan {{c.dur}}s linear infinite;animation-play-state:{{play}};opacity:{{c.mO}}"></span>
+              </sc-if>
+              <sc-if value="{{c.tHD}}" hint-placeholder-val="{{ false }}">
+                <div class="hdm" style="position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba({{c.rgb}},.7) 0 1px,transparent 1px 4px);background-size:100% 4px;animation:d8 {{c.dur}}s linear infinite;animation-play-state:{{play}}"></div>
+                <div style="position:absolute;inset:0;background:linear-gradient(0deg,rgba({{c.rgb}},.02),rgba({{c.rgb}},.18))"></div>
+              </sc-if>
+              <sc-if value="{{c.tDD}}" hint-placeholder-val="{{ false }}">
+                <sc-for list="{{c.threads}}" as="th" hint-placeholder-count="10"><span style="position:absolute;top:0;bottom:0;left:{{th.x}}px;width:1px;background:repeating-linear-gradient(0deg,rgba({{c.rgb}},.9) 0 7px,transparent 7px 10px,rgba({{c.rgb}},.9) 10px 11px,transparent 11px 14px);background-size:1px 14px;animation:dash {{th.d}}s linear infinite;animation-play-state:{{play}}"></span></sc-for>
+                <div style="position:absolute;inset:0;background:linear-gradient(0deg,rgba(5,6,10,.55),rgba(5,6,10,0))"></div>
+              </sc-if>
+              <sc-if value="{{c.tDOT}}" hint-placeholder-val="{{ false }}">
+                <div class="dotm" style="position:absolute;inset:0;background:linear-gradient(0deg,rgba({{c.rgb}},.35),rgba({{c.rgb}},.9))"></div>
+                <div class="dotm pulse" style="position:absolute;inset:0;animation-duration:{{c.dur}}s;animation-play-state:{{play}};opacity:{{c.mO}}"></div>
+              </sc-if>
+              <sc-if value="{{c.tSVG}}" hint-placeholder-val="{{ false }}">
+                <svg width="100%" height="100%" aria-hidden="true" style="position:absolute;inset:0">
+                  <defs>
+                    <pattern id="{{c.pid}}" width="{{c.pw}}" height="12" patternUnits="userSpaceOnUse"><path d="{{c.pd}}" stroke="rgb({{c.rgb}})" stroke-width="1" fill="none" stroke-linejoin="round"></path></pattern>
+                    <linearGradient id="{{c.fid}}" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff" stop-opacity=".35"></stop><stop offset="1" stop-color="#fff" stop-opacity="1"></stop></linearGradient>
+                    <mask id="{{c.mid}}"><rect x="0" y="0" width="100%" height="100%" fill="url(#{{c.fid}})"></rect></mask>
+                  </defs>
+                  <g mask="url(#{{c.mid}})"><g style="animation:shift {{c.dur}}s linear infinite;animation-play-state:{{play}}"><rect x="0" y="0" width="300" height="440" fill="url(#{{c.pid}})"></rect></g></g>
+                </svg>
+              </sc-if>
+            </div>
+
+            <div style="position:absolute;left:0;right:0;bottom:{{c.eB}}%;height:{{c.eH}}%;min-height:2px;background:rgba({{c.rgb}},.14);border-top:1px solid rgba({{c.rgb}},.5);border-bottom:1px solid rgba({{c.rgb}},.5);transition:all .8s ease;opacity:{{c.eO}}"></div>
+            <div style="position:absolute;left:-3px;right:-8px;bottom:{{c.h}}%;height:1.5px;margin-bottom:-.75px;background:rgb({{c.rgb}});box-shadow:0 0 10px rgba({{c.rgb}},.9);transition:bottom .8s cubic-bezier(.2,.8,.2,1)"></div>
+            <div style="position:absolute;left:0;right:0;bottom:{{c.spB}}%;border-top:1px dashed rgba(255,196,107,.9);opacity:{{c.spO}}"></div>
+            <span style="position:absolute;right:-8px;bottom:{{c.spB}}%;transform:translateY(50%);width:0;height:0;border-top:4px solid transparent;border-bottom:4px solid transparent;border-right:6px solid #FFC46B;opacity:{{c.spO}}"></span>
+          </div>
+        </div>
+      </a>
+    </sc-for>
+  </div>
+</section>
+
+<div style="display:flex;flex-direction:column;gap:6px;padding:0 4px">
+  <span style="font-size:10px;color:#6F7A8C;letter-spacing:.08em;text-transform:uppercase">Показ для выбора · состояние</span>
+  <div style="display:flex;flex-wrap:wrap;gap:6px">
+    <sc-for list="{{modes}}" as="m" hint-placeholder-count="4"><button type="button" class="demo" onClick="{{m.pick}}" style="border:1px solid {{m.bd}};background:{{m.bg}};color:{{m.fg}}">{{m.label}}</button></sc-for>
+  </div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"variant":{"editor":"enum","options":["A","B","C"],"default":"B"},"$preview":{"width":390,"height":400}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { t: 0, mode: 'chg', at: 0 }; }
+  componentDidMount() { this.iv = setInterval(() => this.setState(s => ({ t: s.t + 1 })), 1000); }
+  componentWillUnmount() { clearInterval(this.iv); }
+  renderVals() {
+    const { t, mode, at } = this.state;
+    const variant = this.props.variant ?? 'B';
+    const sp = 30;
+    const val = s => {
+      const m = s >= at ? mode : 'chg';
+      if (m === 'chg') { const i = 28.6 + 0.25 * Math.sin(s * 1.3) + 0.12 * Math.sin(s * 3.1); return { i, v: 216.2 - 0.37 * (i - 28.6) + 0.6 * Math.sin(s * 0.7) }; }
+      if (m === 'pause') return { i: 2.1 + 0.2 * Math.abs(Math.sin(s * 0.9)), v: 226.4 + 0.4 * Math.sin(s * 0.7) };
+      if (m === 'stop') return { i: 0, v: 228.6 + 0.3 * Math.sin(s * 0.7) };
+      return null;
+    };
+    const lost = mode === 'lost';
+    const now = lost ? at - 1 : t;
+    const hist = []; for (let s = now - 9; s <= now; s++) { const y = val(s); if (y) hist.push({ i: y.i, v: y.v, p: y.v * y.i / 1000 }); }
+    const x = val(now), I = x.i, V = x.v, P = Math.round(V * I / 100) / 10;
+    const pct = (v, lo, hi) => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
+    const SVGP = { zz: { pw: 6, pd: 'M1.5 0 L4.5 3 L1.5 6 L4.5 9 L1.5 12' }, sine: { pw: 6, pd: 'M3 0 C5.6 1.5 5.6 4.5 3 6 C0.4 7.5 0.4 10.5 3 12' } };
+    const TEX = { A: ['vt', 'hh', 'dd'], B: ['zz', 'hh', 'dot'], C: ['sine', 'hd', 'hh'] }[variant] || ['vt', 'hh', 'dd'];
+    const ENV = { A: [false, true, false], B: [true, false, false], C: [false, true, false] }[variant] || [false, true, false];
+    const mk = (o, q) => {
+      const tex = TEX[q];
+      const vals = hist.map(h => h[o.k]), mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+      const labels = [], ticks = [];
+      for (let v = o.lo; v <= o.hi + 1e-9; v += o.lab) labels.push({ b: pct(v, o.lo, o.hi).toFixed(2), t: String(v) });
+      for (let v = o.lo; v <= o.hi + 1e-9; v += o.lab / 2) { const maj = Math.abs(v / o.lab - Math.round(v / o.lab)) < 1e-6; ticks.push({ b: pct(v, o.lo, o.hi).toFixed(2), w: maj ? 7 : 4, c: maj ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.22)' }); }
+      const r = Math.min(1, Math.max(0, o.r));
+      const inner = o.W - 24 - 8 - 4, threads = [];
+      for (let xx = 1, k = 0; xx < inner; xx += 4, k++) threads.push({ x: xx, d: (1.6 - 1.1 * r + (k % 3) * 0.12).toFixed(2) });
+      const bad = o.bad;
+      return Object.assign({ spO: 0, spB: 0, nO: 0, nB: 0, nH: 0 }, o, {
+        labels, ticks, threads, h: Math.max(0.8, pct(o.v, o.lo, o.hi)).toFixed(2),
+        tVT: tex === 'vt', tHH: tex === 'hh', tHD: tex === 'hd', tDD: tex === 'dd', tDOT: tex === 'dot', tSVG: tex === 'zz' || tex === 'sine',
+        pid: 'pt' + q + variant, fid: 'fg' + q + variant, mid: 'mk' + q + variant, pw: tex === 'sine' ? SVGP.sine.pw : SVGP.zz.pw, pd: tex === 'sine' ? SVGP.sine.pd : SVGP.zz.pd,
+        dur: (tex === 'hh' ? 3.6 - 1.6 * r : tex === 'hd' || tex === 'zz' || tex === 'sine' ? 2.4 - 1.8 * r : 2.6 - 1.9 * r).toFixed(2),
+        mO: lost || r < 0.02 ? 0 : 1,
+        eB: pct(mn, o.lo, o.hi).toFixed(2), eH: Math.max(0.6, pct(mx, o.lo, o.hi) - pct(mn, o.lo, o.hi)).toFixed(2), eO: ENV[q] && !lost ? 1 : 0,
+        op: lost ? 0.45 : 1, vc: lost ? '#8F9AAC' : bad ? (o.bvc || '#FFB36B') : o.vc, rgb: lost ? '120,130,148' : bad ? (o.brgb || '255,179,107') : o.rgb
+      });
+    };
+    const g = [
+      mk({ k: 'i', name: 'Ток · А', href: 'G-Hist-I.dc.html', aria: 'Ток — открыть историю тока', W: 112, fs: 40, v: I, r: I / 32, val: I.toFixed(1), lo: 0, hi: 32, lab: 8, rgb: '98,230,255', vc: '#62E6FF', bvc: '#FF7A9A', brgb: '255,122,154', spO: 1, spB: (sp / 32 * 100).toFixed(2), bad: I > 0 && I < 0.6 * sp }, 0),
+      mk({ k: 'v', name: 'Сеть · В', href: 'G-Hist-V.dc.html', aria: 'Сеть — открыть историю напряжения', W: 96, fs: 26, v: V, r: 0.3, val: V.toFixed(1), lo: 180, hi: 250, lab: 10, rgb: '185,162,255', vc: '#B9A2FF', nO: 1, nB: ((207 - 180) / 70 * 100).toFixed(2), nH: ((245 - 207) / 70 * 100).toFixed(2), bad: V < 207 || V > 245 }, 1),
+      mk({ k: 'p', name: 'кВт', href: 'G-Hist-I.dc.html', aria: 'Мощность — открыть графики', W: 78, fs: 22, v: P, r: P / 7.4, val: P.toFixed(1), lo: 0, hi: 8, lab: 2, rgb: '226,232,242', vc: '#E2E8F2', bad: false }, 2)
+    ];
+    const on = q => q === mode;
+    return {
+      g, lost, lostFor: (t - at + 1) + ' с', play: lost ? 'paused' : 'running',
+      modes: [['chg', 'Заряжается'], ['pause', 'Авто взяло паузу'], ['lost', 'Нет связи'], ['stop', 'Остановлена']].map(q => ({ label: q[1], pick: () => this.setState({ mode: q[0], at: this.state.t }), bg: on(q[0]) ? 'rgba(255,255,255,.1)' : 'transparent', fg: on(q[0]) ? '#F2F5FA' : '#8F9AAC', bd: on(q[0]) ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.08)' }))
+    };
+  }
+}
+</script>
+</body>
+</html>

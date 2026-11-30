@@ -24,9 +24,15 @@ import java.util.Locale;
  * Data comes as 1-minute base candles and is aggregated to the chosen timeframe here.
  */
 final class CandleChart extends View {
-    static final int UP = 0xFF2EBD85, DOWN = 0xFFF6465D, GRID = 0xFF222B36, TEXT = 0xFF8B98A5, BG = 0xFF111820;
+    static final int UP = 0xFF64D9B3, DOWN = 0xFFFF7382, GRID = 0xFF263846, TEXT = 0xFF9AAEBE, BG = 0xFF101821;
 
-    private final boolean voltage;
+    enum Metric { VOLTAGE, CURRENT, POWER, TEMPERATURE }
+    private final Metric metric;
+    private boolean lineMode, overview;
+    void setOverview(boolean value) { overview = value; if (value) setBackgroundColor(0x00000000); invalidate(); }
+    private long relativeTo;
+    void setRelativeTime(long origin) { relativeTo = origin; }
+    private List<org.json.JSONObject> gaps = new ArrayList<>();
     private final float d;
     private final Paint pLine = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -59,8 +65,12 @@ final class CandleChart extends View {
     private Runnable onWindowChanged;
 
     CandleChart(Context c, boolean voltage) {
+        this(c, voltage ? Metric.VOLTAGE : Metric.CURRENT);
+    }
+
+    CandleChart(Context c, Metric metric) {
         super(c);
-        this.voltage = voltage;
+        this.metric = metric;
         this.d = c.getResources().getDisplayMetrics().density;
         this.slop = ViewConfiguration.get(c).getScaledTouchSlop();
         pText.setTextSize(10.5f * d);
@@ -88,11 +98,15 @@ final class CandleChart extends View {
 
     // ------------------------------------------------------------------ configuration
 
+    void setLineMode(boolean on) { lineMode = on; invalidate(); }
+    void setGaps(List<org.json.JSONObject> intervals) { gaps = intervals; invalidate(); }
     void setInteractive(boolean on) { interactive = on; }
     void setPeer(CandleChart p) { peer = p; }
     void setOnWindowChanged(Runnable r) { onWindowChanged = r; }
     long timeframe() { return tf; }
     long span() { return viewTo - viewFrom; }
+    long from() { return viewFrom; }
+    long to() { return viewTo; }
     boolean isFollowing() { return follow; }
 
     /** Feeds fresh 1-minute candles; a following window slides with the clock. */
@@ -174,14 +188,54 @@ final class CandleChart extends View {
                 else { acc.ah = Math.max(acc.ah, k.ah); acc.al = Math.min(acc.al, k.al); }
                 acc.ac = k.ac;
             }
+            if (Double.isFinite(k.kwLast)) {
+                acc.kwMin = Double.isFinite(acc.kwMin) ? Math.min(acc.kwMin, k.kwMin) : k.kwMin;
+                acc.kwMax = Double.isFinite(acc.kwMax) ? Math.max(acc.kwMax, k.kwMax) : k.kwMax;
+                acc.kwLast = k.kwLast;
+            }
+            if (Double.isFinite(k.tempLast)) {
+                acc.tempMin = Double.isFinite(acc.tempMin) ? Math.min(acc.tempMin, k.tempMin) : k.tempMin;
+                acc.tempMax = Double.isFinite(acc.tempMax) ? Math.max(acc.tempMax, k.tempMax) : k.tempMax;
+                acc.tempLast = k.tempLast;
+            }
         }
     }
 
-    private float lo(History.Candle k) { return voltage ? k.vl : k.al; }
-    private float hi(History.Candle k) { return voltage ? k.vh : k.ah; }
-    private float op(History.Candle k) { return voltage ? k.vo : k.ao; }
-    private float cl(History.Candle k) { return voltage ? k.vc : k.ac; }
-    private boolean has(History.Candle k) { return voltage ? k.hasV : k.hasA; }
+    private float lo(History.Candle k) {
+        switch (metric) {
+            case VOLTAGE: return k.vl;
+            case POWER: return (float) k.kwMin;
+            case TEMPERATURE: return (float) k.tempMin;
+            default: return k.al;
+        }
+    }
+    private float hi(History.Candle k) {
+        switch (metric) {
+            case VOLTAGE: return k.vh;
+            case POWER: return (float) k.kwMax;
+            case TEMPERATURE: return (float) k.tempMax;
+            default: return k.ah;
+        }
+    }
+    private float op(History.Candle k) {
+        return metric == Metric.VOLTAGE ? k.vo : metric == Metric.CURRENT ? k.ao : cl(k);
+    }
+    private float cl(History.Candle k) {
+        switch (metric) {
+            case VOLTAGE: return k.vc;
+            case POWER: return (float) k.kwLast;
+            case TEMPERATURE: return (float) k.tempLast;
+            default: return k.ac;
+        }
+    }
+    private boolean has(History.Candle k) {
+        switch (metric) {
+            case VOLTAGE: return k.hasV;
+            case POWER: return Double.isFinite(k.kwLast);
+            case TEMPERATURE: return Double.isFinite(k.tempLast);
+            default: return k.hasA;
+        }
+    }
 
     private float y(double v) {
         return (float) (plotB - (v - yMin) / (yMax - yMin) * (plotB - plotT));
@@ -193,6 +247,7 @@ final class CandleChart extends View {
     protected void onDraw(Canvas c) {
         super.onDraw(c);
         int w = getWidth(), h = getHeight();
+        if (overview) { drawOverview(c, w, h); return; }
         boolean compact = !interactive;
         plotL = 6 * d;
         plotR = w - 50 * d;
@@ -218,18 +273,19 @@ final class CandleChart extends View {
             pText.setTextAlign(Paint.Align.LEFT);
             return;
         }
-        double minSpan = voltage ? 6 : 4;
+        double minSpan = metric == Metric.VOLTAGE ? 6 : metric == Metric.POWER ? 1 : 4;
+        boolean zeroFloor = metric == Metric.CURRENT || metric == Metric.POWER;
         boolean nonNegative = mn >= 0;
         if (mx - mn < minSpan) {
             double mid = (mx + mn) / 2;
             mn = mid - minSpan / 2;
             mx = mid + minSpan / 2;
-            if (!voltage && nonNegative && mn < 0) { mx -= mn; mn = 0; } // current is never negative
+            if (zeroFloor && nonNegative && mn < 0) { mx -= mn; mn = 0; } // current is never negative
         }
         double pad = (mx - mn) * 0.08;
         yMin = mn - pad;
         yMax = mx + pad;
-        if (!voltage && nonNegative) yMin = 0;
+        if (zeroFloor && nonNegative) yMin = 0;
 
         // grid + price labels on the right
         pLine.setColor(GRID);
@@ -251,14 +307,17 @@ final class CandleChart extends View {
             long t = viewFrom + span * i / ticks;
             float x = plotL + (plotR - plotL) * i / ticks;
             pText.setTextAlign(i == 0 ? Paint.Align.LEFT : i == ticks ? Paint.Align.RIGHT : Paint.Align.CENTER);
-            c.drawText(tfmt.format(new Date(t)), x, h - 5 * d, pText);
+            long minute = Math.max(0, (t - relativeTo) / 60000);
+            String label = relativeTo > 0 ? (minute >= 60 ? minute / 60 + "ч " + minute % 60 + "м" : minute + "м")
+                    : tfmt.format(new Date(t));
+            c.drawText(label, x, h - 5 * d, pText);
             pLine.setColor(GRID);
             c.drawLine(x, plotT, x, plotB, pLine);
         }
         pText.setTextAlign(Paint.Align.LEFT);
 
         // midnight separators for multi-day windows
-        if (span > 20L * 3600000) {
+        if (relativeTo == 0 && span > 20L * 3600000) {
             java.util.Calendar cal = java.util.Calendar.getInstance();
             cal.setTimeInMillis(viewFrom);
             cal.set(java.util.Calendar.HOUR_OF_DAY, 0); cal.set(java.util.Calendar.MINUTE, 0);
@@ -273,10 +332,33 @@ final class CandleChart extends View {
             }
         }
 
+        c.save();
+        c.clipRect(plotL, plotT, plotR, plotB);
+        for (org.json.JSONObject gap : gaps) {
+            long from = gap.optLong("from"), to = gap.optLong("to");
+            if (to <= viewFrom || from >= viewTo) continue;
+            float gl = plotL + (plotR - plotL) * (from - viewFrom) / span;
+            float gr = plotL + (plotR - plotL) * (to - viewFrom) / span;
+            pFill.setColor(0x33F0BA75);
+            c.drawRect(gl, plotT, Math.max(gl + d, gr), plotB, pFill);
+        }
+        if (lineMode) {
+            History.Candle previous = null;
+            pLine.setColor(0xFF86DDF4); pLine.setStrokeWidth(1.7f * d);
+            for (History.Candle k : base) {
+                if (!has(k) || k.t < viewFrom - 60000 || k.t > viewTo) continue;
+                float x = plotL + (plotR - plotL) * (k.t - viewFrom) / span;
+                if (previous != null && k.t - previous.t == History.BUCKET && !crossesGap(previous, k)) {
+                    float oldX = plotL + (plotR - plotL) * (previous.t - viewFrom) / span;
+                    c.drawLine(oldX, y(cl(previous)), x, y(cl(k)), pLine);
+                } else c.drawPoint(x, y(cl(k)), pLine);
+                previous = k;
+            }
+        }
         // candles
         float body = Math.max(1f, slotW * 0.72f);
         float wick = Math.max(1f, Math.min(1.4f * d, body));
-        for (History.Candle k : agg) {
+        if (!lineMode) for (History.Candle k : agg) {
             if (!has(k) || k.t < alignedFrom - tf || k.t > viewTo) continue;
             int i = (int) ((k.t - alignedFrom) / tf);
             float cx = plotL + slotW * (i + 0.5f);
@@ -293,13 +375,14 @@ final class CandleChart extends View {
             if (body > 1.5f) c.drawRect(cx - body / 2, top, cx + body / 2, bot, pFill);
         }
         pLine.setStrokeWidth(1f * d);
+        c.restore();
 
         // event markers along the bottom
         for (History.Event e : marks) {
             if (e.t < viewFrom || e.t >= viewTo) continue;
             float cx = plotL + (plotR - plotL) * (e.t - viewFrom) / span;
             pFill.setColor("alert".equals(e.kind) ? DOWN : 0xFF5B8DEF);
-            if ("cmd".equals(e.kind)) continue;
+            if ("cmd".equals(e.kind)) pFill.setColor(0xFFF0BA75);
             Path tri = new Path();
             tri.moveTo(cx, plotB - 9 * d);
             tri.lineTo(cx - 4 * d, plotB - 1 * d);
@@ -340,9 +423,12 @@ final class CandleChart extends View {
             for (History.Candle q : agg) if (q.t == selT) { k = q; break; }
             String head = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(new Date(selT))
                     + (tf >= 3600000L ? "  (" + tfLabel(tf) + ")" : "");
-            String body2 = (k != null && has(k))
+            String body2 = "нет данных";
+            if (k != null && has(k)) {
+                body2 = metric == Metric.VOLTAGE || metric == Metric.CURRENT
                     ? String.format(Locale.US, "O %.1f  H %.1f  L %.1f  C %.1f", op(k), hi(k), lo(k), cl(k))
-                    : "нет данных";
+                    : String.format(Locale.US, "Мин %.1f  макс %.1f  посл. %.1f", lo(k), hi(k), cl(k));
+            }
             float tw = Math.max(pText.measureText(head), pText.measureText(body2)) + 12 * d;
             float bx = Math.min(Math.max(cx - tw / 2, plotL), plotR - tw);
             pTag.setColor(0xEE1E2733);
@@ -353,6 +439,64 @@ final class CandleChart extends View {
             c.drawText(body2, bx + 6 * d, plotT + 29 * d, pText);
             pText.setColor(old);
         }
+    }
+
+    private void drawOverview(Canvas canvas, int width, int height) {
+        float inset = 2 * d, top = 5 * d, bottom = height - 5 * d;
+        long span = Math.max(1, viewTo - viewFrom);
+        double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
+        int count = 0;
+        for (History.Candle sample : base) {
+            if (!has(sample) || sample.t < viewFrom || sample.t > viewTo) continue;
+            lo = Math.min(lo, cl(sample)); hi = Math.max(hi, cl(sample)); count++;
+        }
+        pLine.setColor(0xFF253246); pLine.setStrokeWidth(d);
+        for (int i = 0; i < 3; i++) {
+            float y = top + (bottom - top) * i / 2f;
+            canvas.drawLine(inset, y, width - inset, y, pLine);
+        }
+        if (count < 2) {
+            pText.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("Пока мало данных", width / 2f, height / 2f + 4 * d, pText);
+            pText.setTextAlign(Paint.Align.LEFT);
+            return;
+        }
+        double mid = (lo + hi) / 2, radius = Math.max(2, (hi - lo) * .59);
+        Path trace = new Path();
+        Path area = new Path();
+        History.Candle previous = null;
+        float lastX = 0, lastY = 0;
+        for (History.Candle sample : base) {
+            if (!has(sample) || sample.t < viewFrom || sample.t > viewTo) continue;
+            float x = inset + (width - 2 * inset) * (sample.t - viewFrom) / span;
+            float y = bottom - (float)((cl(sample) - mid + radius) / (2 * radius)) * (bottom - top);
+            boolean split = previous == null || sample.t - previous.t != History.BUCKET || crossesGap(previous, sample);
+            if (split) {
+                if (previous != null) { area.lineTo(lastX, bottom); area.close(); }
+                trace.moveTo(x, y);
+                area.moveTo(x, bottom);
+            } else trace.lineTo(x, y);
+            area.lineTo(x, y);
+            previous = sample; lastX = x; lastY = y;
+        }
+        area.lineTo(lastX, bottom); area.close();
+        pFill.setShader(new android.graphics.LinearGradient(0, top, 0, bottom,
+                0x449BC5FF, 0x009BC5FF, android.graphics.Shader.TileMode.CLAMP));
+        canvas.drawPath(area, pFill);
+        pFill.setShader(null);
+        pLine.setColor(0xFF9BC5FF); pLine.setStrokeWidth(1.5f * d);
+        canvas.drawPath(trace, pLine);
+        pFill.setColor(0xFFE2EDFF);
+        canvas.drawCircle(lastX, lastY, 2.4f * d, pFill);
+    }
+
+    private boolean crossesGap(History.Candle a, History.Candle b) {
+        long from = a.lastAt > 0 ? a.lastAt : a.t;
+        long to = b.lastAt > 0 ? b.lastAt : b.t;
+        for (org.json.JSONObject gap : gaps) {
+            if (gap.optLong("from") < to && gap.optLong("to") > from) return true;
+        }
+        return false;
     }
 
     static String tfLabel(long tf) {

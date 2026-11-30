@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Маршрут — Лента</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0A0B0D}
+a{color:#C6F432}a:hover{color:#DDFF7A}
+.mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#9A9EA6;font-weight:500}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;text-decoration:none;color:#9A9EA6;font-size:11px;font-weight:500}
+.item{display:grid;grid-template-columns:44px 20px minmax(0,1fr) 16px;align-items:start;column-gap:8px;padding:9px 0;text-decoration:none;color:inherit}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#0A0B0D;color:#ECEDEF;font-family:Onest,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden">
+
+<header style="padding:20px 20px 0;display:flex;flex-direction:column;gap:4px">
+  <h1 style="margin:0;font-size:24px;font-weight:700">Лента</h1>
+  <span style="font-size:13px;color:#9A9EA6">7 дней · 3 сессии · 3 тревоги · 2 команды</span>
+</header>
+
+<div role="tablist" style="margin:14px 16px 0;display:flex;gap:6px;flex-wrap:wrap">
+  <sc-for list="{{filters}}" as="f" hint-placeholder-count="4">
+    <button type="button" role="tab" onClick="{{f.pick}}" style="height:34px;padding:0 14px;border-radius:17px;border:1px solid {{f.bd}};background:{{f.bg}};color:{{f.fg}};font:500 13px Onest,sans-serif;cursor:pointer">{{f.label}}</button>
+  </sc-for>
+</div>
+
+<div style="margin:6px 16px 0;flex:1;min-height:0;overflow:hidden;position:relative">
+  <div style="position:absolute;left:61px;top:18px;bottom:0;width:2px;background:#1E2126"></div>
+  <sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+    <div style="padding:14px 0 4px 0;position:relative" class="lbl">{{g.title}}</div>
+    <sc-for list="{{g.items}}" as="it" hint-placeholder-count="3">
+      <a class="item" href="{{it.href}}" style="position:relative">
+        <span class="mono" style="font-size:12px;color:#9A9EA6;padding-top:2px;text-align:right">{{it.t}}</span>
+        <span style="width:12px;height:12px;margin:3px 0 0 4px;border-radius:50%;background:#0A0B0D;border:3px solid {{it.c}};box-sizing:border-box;box-shadow:{{it.glow}}"></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:{{it.pad}};border-radius:14px;background:{{it.bg}};border:1px solid {{it.bd}}">
+          <span style="font-size:14px;font-weight:500">{{it.title}}</span>
+          <span style="font-size:12px;color:#9A9EA6">{{it.sub}}</span>
+        </span>
+        <span style="color:#7D828B;font-size:16px;padding-top:{{it.chevPad}}">{{it.chev}}</span>
+      </a>
+    </sc-for>
+  </sc-for>
+</div>
+
+<nav class="nav" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:8px 12px 16px;border-top:1px solid #1A1C20;background:#0A0B0D">
+  <a href="B-Main.dc.html"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 17a9 9 0 0 1 18 0"></path><path d="M12 17l4-5"></path></svg>Сессия</a>
+  <a href="B-Feed.dc.html" style="color:#C6F432"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 4v16"></path><circle cx="6" cy="7" r="2"></circle><circle cx="6" cy="17" r="2"></circle><path d="M11 7h9M11 17h9"></path></svg>Лента</a>
+  <a href="#"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"></path></svg>Энергия</a>
+  <a href="#"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="6" y="3" width="10" height="18" rx="2"></rect><path d="M16 9h2a2 2 0 0 1 2 2v5"></path><path d="M9 8h4"></path></svg>Станция</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { f: 'all' }; }
+  renderVals() {
+    const f = this.state.f;
+    const C = { live: '#C6F432', sess: '#ECEDEF', crit: '#FF6B5A', warn: '#FFB347', cmd: '#9B8CFF' };
+    const data = [
+      { g: 'Сегодня · 30.11', k: 'sess', c: 'live', t: 'сейчас', title: 'Идёт зарядка · 6.12 кВт', sub: '1 ч 42 мин · 10.4 кВт·ч · 44.93 грн', href: 'B-Main.dc.html' },
+      { g: 'Сегодня · 30.11', k: 'cmd', c: 'cmd', t: '21:15', title: 'Уставка 28 → 30 А', sub: 'вручную · станция приняла за 2 с', href: '#' },
+      { g: 'Сегодня · 30.11', k: 'alert', c: 'warn', t: '21:02', title: 'Просадка сети до 189.6 В', sub: 'ток не менялся · сценарий не сработал', href: 'B-Event.dc.html' },
+      { g: 'Сегодня · 30.11', k: 'alert', c: 'crit', t: '20:47', title: 'Ток упал до 2.1 А', sub: 'станция отвечала · ток вернулся за 75 с', href: 'B-Event.dc.html', hot: true },
+      { g: 'Сегодня · 30.11', k: 'sess', c: 'sess', t: '20:00', title: 'Старт сессии', sub: 'заряд при подключении 34 % · 28 А', href: '#' },
+      { g: 'Вчера · 29.11', k: 'alert', c: 'crit', t: '14:12', title: 'Нет связи 3 мин 40 с', sub: 'авто не заряжалось · причина неизвестна', href: 'B-Event.dc.html' },
+      { g: '28.11', k: 'sess', c: 'sess', t: '23:05', title: 'Сессия · 31.2 кВт·ч · 67.39 грн', sub: 'ночной тариф · 6 ч 35 мин · до 05:40', href: '#' },
+      { g: '28.11', k: 'cmd', c: 'cmd', t: '23:00', title: 'Сценарий «Ночь» запустил зарядку', sub: 'по расписанию · подтверждено', href: '#' }
+    ];
+    const keep = d => f === 'all' || d.k === f;
+    const groups = [];
+    data.filter(keep).forEach(d => {
+      let g = groups.find(x => x.title === d.g);
+      if (!g) { g = { title: d.g, items: [] }; groups.push(g); }
+      const col = C[d.c];
+      g.items.push({
+        t: d.t, title: d.title, sub: d.sub, href: d.href, c: col,
+        glow: d.c === 'live' || d.hot ? '0 0 10px ' + col : 'none',
+        bg: d.hot ? '#1E1211' : (d.c === 'live' ? '#151A0B' : 'transparent'),
+        bd: d.hot ? '#4A2420' : (d.c === 'live' ? '#33401A' : 'transparent'),
+        pad: d.hot || d.c === 'live' ? '8px 10px' : '0 2px',
+        chev: d.href === '#' ? '' : '›', chevPad: d.hot || d.c === 'live' ? '16px' : '6px'
+      });
+    });
+    const filters = [['all', 'Все'], ['alert', 'Тревоги'], ['sess', 'Сессии'], ['cmd', 'Команды']].map(a => ({
+      label: a[1], pick: () => this.setState({ f: a[0] }),
+      bg: f === a[0] ? '#C6F432' : '#131518', fg: f === a[0] ? '#151A04' : '#C9CCD1', bd: f === a[0] ? '#C6F432' : '#2A2E34'
+    }));
+    return { filters, groups };
+  }
+}
+</script>
+</body>
+</html>

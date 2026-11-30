@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Маршрут — Событие</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0A0B0D}
+a{color:#C6F432}a:hover{color:#DDFF7A}
+.mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#9A9EA6;font-weight:500}
+.tr{display:grid;grid-template-columns:70px repeat(3,minmax(0,1fr)) 54px;padding:6px 12px;font-size:12px}
+.fact{display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:1.35}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#0A0B0D;color:#ECEDEF;font-family:Onest,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden">
+
+<header style="padding:16px 16px 0;display:flex;flex-direction:column;gap:10px">
+  <a href="B-Feed.dc.html" style="align-self:flex-start;display:flex;align-items:center;gap:6px;height:36px;padding:0 12px 0 8px;border-radius:12px;background:#131518;border:1px solid #23262B;text-decoration:none;color:#C9CCD1;font-size:13px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>Лента</a>
+  <div style="display:flex;flex-direction:column;gap:4px;padding:0 4px">
+    <span style="align-self:flex-start;height:22px;padding:0 8px;border-radius:11px;background:#2A1513;color:#FF8A7A;font-size:11px;font-weight:600;letter-spacing:.06em;display:flex;align-items:center">ТРЕВОГА · ТОК</span>
+    <h1 style="margin:0;font-size:22px;font-weight:700">Ток упал до 2.1 А</h1>
+    <span style="font-size:13px;color:#9A9EA6">30.11 · 20:47:12 · длилось 75 с · станция на связи</span>
+  </div>
+</header>
+
+<section style="margin:12px 16px 0;padding:12px;background:#131518;border:1px solid #23262B;border-radius:20px;display:flex;flex-direction:column;gap:10px">
+  <svg width="334" height="150" viewBox="0 0 334 150" role="img" aria-label="Ток и напряжение за две минуты вокруг события">
+    <rect x="{{winX}}" y="8" width="{{winW}}" height="116" fill="#FF6B5A" opacity=".08"></rect>
+    <path d="M28 8H330M28 66H330M28 124H330" stroke="#1E2126"></path>
+    <path d="{{thr}}" stroke="#FF6B5A" stroke-dasharray="3 4" stroke-width="1"></path>
+    <text x="330" y="{{thrY}}" fill="#FF8A7A" font-size="9" text-anchor="end" font-family="JetBrains Mono">порог 3 А</text>
+    <path d="{{vLine}}" stroke="#7D828B" stroke-width="1.3" fill="none"></path>
+    <path d="{{iLine}}" stroke="#C6F432" stroke-width="2.2" fill="none" stroke-linejoin="round"></path>
+    <line x1="{{selX}}" y1="8" x2="{{selX}}" y2="124" stroke="#ECEDEF" stroke-width="1"></line>
+    <circle cx="{{selX}}" cy="{{selY}}" r="5" fill="#0A0B0D" stroke="#ECEDEF" stroke-width="2"></circle>
+    <text x="22" y="12" fill="#C6F432" font-size="9" text-anchor="end" font-family="JetBrains Mono">32</text>
+    <text x="22" y="128" fill="#C6F432" font-size="9" text-anchor="end" font-family="JetBrains Mono">0 А</text>
+    <text x="28" y="142" fill="#7D828B" font-size="9" font-family="JetBrains Mono">20:46:42</text>
+    <text x="330" y="142" fill="#7D828B" font-size="9" text-anchor="end" font-family="JetBrains Mono">20:48:42</text>
+  </svg>
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+    <sc-for list="{{steps}}" as="s" hint-placeholder-count="3">
+      <button type="button" onClick="{{s.pick}}" style="padding:8px;border-radius:12px;border:1px solid {{s.bd}};background:{{s.bg}};color:#ECEDEF;text-align:left;font-family:Onest,sans-serif;cursor:pointer;display:flex;flex-direction:column;gap:2px">
+        <span class="mono" style="font-size:12px;color:{{s.c}}">{{s.t}}</span>
+        <span style="font-size:11px;color:#C9CCD1;line-height:1.25">{{s.label}}</span>
+      </button>
+    </sc-for>
+  </div>
+</section>
+
+<section style="margin:10px 16px 0;background:#131518;border:1px solid #23262B;border-radius:18px;overflow:hidden">
+  <div class="tr lbl" style="font-size:10px;padding-top:10px"><span>Замер</span><span>Ток</span><span>Сеть</span><span>Уставка</span><span>Ответ</span></div>
+  <sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+    <div class="tr mono" style="background:{{r.bg}};border-top:1px solid #1C1F23"><span style="color:#9A9EA6">{{r.t}}</span><span style="color:{{r.ic}}">{{r.i}}</span><span>{{r.v}}</span><span>28 А</span><span style="color:#C6F432">✓ {{r.ms}}</span></div>
+  </sc-for>
+</section>
+
+<section style="margin:10px 16px 0;padding:12px 14px;background:#131518;border:1px solid #23262B;border-radius:18px;display:flex;flex-direction:column;gap:8px">
+  <span class="lbl">Что известно</span>
+  <div class="fact"><span style="color:#C6F432">✓</span><span>Станция отвечала всё время: 25 ответов из 25.</span></div>
+  <div class="fact"><span style="color:#C6F432">✓</span><span>Уставка не менялась. Сеть выросла 216 → 227 В: нагрузка ушла, просадки сети не было.</span></div>
+  <div class="fact"><span style="color:#FFB347">?</span><span style="color:#C9CCD1">Причину на стороне автомобиля станция не передаёт.</span></div>
+</section>
+
+<div style="margin:10px 16px 16px;display:flex;gap:8px">
+  <button type="button" style="flex:1;height:46px;border-radius:14px;border:1px solid #2A2E34;background:#16181C;color:#ECEDEF;font:500 14px Onest,sans-serif;cursor:pointer">Отметить причину</button>
+  <button type="button" style="flex:1;height:46px;border-radius:14px;border:0;background:#C6F432;color:#151A04;font:600 14px Onest,sans-serif;cursor:pointer">На графике сессии</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { sel: 1 }; }
+  renderVals() {
+    const sel = this.state.sel, N = 41;
+    const I = [], V = [];
+    for (let k = 0; k < N; k++) {
+      let i;
+      if (k < 10) i = 27.6 + 0.3 * Math.sin(k * 1.3);
+      else if (k < 34) i = 0.6 + 1.5 * Math.abs(Math.sin(k * 0.9)) + (k === 10 ? 0.6 : 0);
+      else if (k === 34) i = 9.4; else if (k === 35) i = 22.0; else i = 27.5 + 0.3 * Math.sin(k);
+      I.push(i); V.push(216 + 11 * Math.max(0, Math.min(1, (i < 5 ? 1 : 0))) + Math.sin(k * 0.7));
+    }
+    const x = k => 28 + 302 * k / (N - 1);
+    const yi = v => 124 - 116 * v / 32;
+    const yv = v => 124 - 116 * (v - 190) / 50;
+    const path = (arr, y) => arr.map((v, k) => (k ? 'L' : 'M') + x(k).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ');
+    const ts = k => { const s = 46 * 60 + 42 + k * 3; return '20:' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+    const idx = [10, 12, 35];
+    const meta = [['первый замер ниже 3 А', '#FF8A7A'], ['подтверждено через 6 с · тревога', '#FFB347'], ['ток вернулся', '#C6F432']];
+    const steps = idx.map((k, n) => ({
+      t: ts(k), label: meta[n][0], c: meta[n][1],
+      bg: n === sel ? '#1E2126' : 'transparent', bd: n === sel ? '#3A3F46' : '#23262B',
+      pick: () => this.setState({ sel: n })
+    }));
+    const c = idx[sel];
+    const rows = [c - 2, c - 1, c, c + 1, c + 2].map(k => ({
+      t: ts(k), i: I[k].toFixed(1) + ' А', v: V[k].toFixed(0) + ' В',
+      ic: I[k] < 3 ? '#FF8A7A' : '#ECEDEF', ms: (180 + (k * 37) % 160) + ' мс',
+      bg: k === c ? '#1C1F23' : 'transparent'
+    }));
+    return {
+      steps, rows,
+      iLine: path(I, yi), vLine: path(V, yv),
+      thr: 'M28 ' + yi(3).toFixed(1) + ' H330', thrY: (yi(3) - 4).toFixed(1),
+      winX: x(10).toFixed(1), winW: (x(35) - x(10)).toFixed(1),
+      selX: x(c).toFixed(1), selY: yi(I[c]).toFixed(1)
+    };
+  }
+}
+</script>
+</body>
+</html>

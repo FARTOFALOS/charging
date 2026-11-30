@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Аврора — Графики</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@200;300;400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#070A12}
+a{color:#6FE3FF}a:hover{color:#B5F1FF}
+.cg{font-family:Jost,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.lb{font-family:Jost,sans-serif;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:#A3ADBD;font-weight:600}
+.card{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);border-radius:28px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:3px;padding:10px 0 8px;text-decoration:none;color:#97A1B2;font:500 10px Jost,sans-serif}
+.dip{display:grid;grid-template-columns:48px 8px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;padding:11px 16px;border:0;border-top:1px solid rgba(255,255,255,.1);background:transparent;color:#F4F7FB;text-align:left;font-family:Jost,sans-serif;cursor:pointer}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:radial-gradient(70% 40% at 10% 0%,rgba(63,124,255,.38) 0%,rgba(63,124,255,0) 70%),radial-gradient(70% 45% at 100% 60%,rgba(150,100,255,.26) 0%,rgba(150,100,255,0) 70%),#070A12;color:#F4F7FB;font-family:Jost,sans-serif;display:flex;flex-direction:column;gap:10px;overflow:hidden">
+
+<header style="padding:22px 22px 0;display:flex;justify-content:space-between;align-items:baseline">
+  <span class="cg" style="font-size:28px;font-weight:300">Графики</span>
+  <span style="font-size:12px;color:#A3ADBD">30.11 · 20:00 – 21:42</span>
+</header>
+
+<div style="margin:0 14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;border-radius:20px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12)">
+  <sc-for list="{{tabs}}" as="t" hint-placeholder-count="3">
+    <button type="button" onClick="{{t.pick}}" style="height:34px;border:0;border-radius:16px;background:{{t.bg}};color:{{t.fg}};font:600 13px Jost,sans-serif;cursor:pointer">{{t.label}}</button>
+  </sc-for>
+</div>
+
+<section class="card" style="margin:0 14px;padding:12px 8px 6px 4px">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:0 10px 0 14px">
+    <div style="display:flex;flex-direction:column">
+      <span style="font-size:11px;color:#A3ADBD;font-variant-numeric:tabular-nums">{{curT}}</span>
+      <span class="cg" style="font-size:44px;font-weight:200;line-height:1;color:{{col}}">{{curV}}<span style="font:500 14px Jost;color:#A3ADBD"> {{unit}}</span></span>
+    </div>
+    <div style="display:grid;grid-template-columns:auto auto;column-gap:10px;row-gap:1px;font-size:11px;color:#A3ADBD;text-align:right;font-variant-numeric:tabular-nums;padding-top:4px">
+      <span>ток</span><span style="color:#6FE3FF">{{rI}} А</span>
+      <span>сеть</span><span style="color:#C8B5FF">{{rV}} В</span>
+      <span>мощность</span><span style="color:#F4F7FB">{{rP}} кВт</span>
+      <span>уставка</span><span style="color:#F4F7FB">{{rS}} А</span>
+    </div>
+  </div>
+  <div style="position:relative;width:358px;height:270px;margin-top:6px">
+    <svg width="358" height="270" viewBox="0 0 358 270" role="img" aria-label="График со шкалой значений слева">
+      <defs><linearGradient id="fa2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{{col}}" stop-opacity=".28"></stop><stop offset="1" stop-color="{{col}}" stop-opacity="0"></stop></linearGradient></defs>
+      <path d="{{grid}}" stroke="rgba(255,255,255,.07)" stroke-width="1"></path>
+      <path d="M48 8V244" stroke="rgba(255,255,255,.25)" stroke-width="1"></path>
+      <path d="{{minor}}" stroke="rgba(255,255,255,.3)" stroke-width="1"></path>
+      <path d="{{major}}" stroke="rgba(255,255,255,.6)" stroke-width="1"></path>
+      <text x="40" y="{{l0y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l0}}</text>
+      <text x="40" y="{{l1y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l1}}</text>
+      <text x="40" y="{{l2y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l2}}</text>
+      <text x="40" y="{{l3y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l3}}</text>
+      <text x="40" y="{{l4y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l4}}</text>
+      <text x="40" y="{{l5y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l5}}</text>
+      <text x="40" y="{{l6y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l6}}</text>
+      <text x="40" y="{{l7y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l7}}</text>
+      <text x="40" y="{{l8y}}" fill="#A3ADBD" font-size="10" text-anchor="end" font-family="Jost">{{l8}}</text>
+      <path d="M48 244H354" stroke="rgba(255,255,255,.25)"></path>
+      <path d="{{xt}}" stroke="rgba(255,255,255,.5)"></path>
+      <text x="{{x0x}}" y="260" fill="#A3ADBD" font-size="10" text-anchor="middle" font-family="Jost">{{x0}}</text>
+      <text x="{{x1x}}" y="260" fill="#A3ADBD" font-size="10" text-anchor="middle" font-family="Jost">{{x1}}</text>
+      <text x="{{x2x}}" y="260" fill="#A3ADBD" font-size="10" text-anchor="middle" font-family="Jost">{{x2}}</text>
+      <path d="{{area}}" fill="url(#fa2)"></path>
+      <path d="{{spP}}" stroke="#F4F7FB" stroke-width="1" stroke-dasharray="2 5" fill="none" opacity="{{spOp}}"></path>
+      <path d="{{line}}" stroke="{{col}}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+      <path d="{{lastLine}}" stroke="{{col}}" stroke-width="1" stroke-dasharray="3 3" opacity=".7"></path>
+      <rect x="2" y="{{lastTy}}" width="44" height="18" rx="9" fill="{{col}}"></rect>
+      <text x="24" y="{{lastTt}}" fill="#0B0D10" font-size="10" font-weight="700" text-anchor="middle" font-family="Jost">{{lastV}}</text>
+      <circle cx="{{mkx}}" cy="{{mky}}" r="4.5" fill="none" stroke="#F06A5A" stroke-width="1.5"></circle>
+      <text x="{{mklx}}" y="{{mkly}}" fill="#F59A8E" font-size="10" font-weight="600" font-family="Jost">{{mkt}}</text>
+      <path d="{{cross}}" stroke="#F4F7FB" stroke-width="1" stroke-dasharray="4 4" opacity=".55"></path>
+      <circle cx="{{cx}}" cy="{{cy}}" r="5" fill="#070A12" stroke="{{col}}" stroke-width="2"></circle>
+      <rect x="2" y="{{hTy}}" width="44" height="18" rx="9" fill="#F4F7FB"></rect>
+      <text x="24" y="{{hTt}}" fill="#0B0D10" font-size="10" font-weight="700" text-anchor="middle" font-family="Jost">{{hV}}</text>
+      <rect x="{{tTx}}" y="247" width="52" height="18" rx="9" fill="#F4F7FB"></rect>
+      <text x="{{cx}}" y="260" fill="#0B0D10" font-size="10" font-weight="700" text-anchor="middle" font-family="Jost">{{tV}}</text>
+    </svg>
+    <div onPointerMove="{{onMove}}" onPointerDown="{{onMove}}" style="position:absolute;inset:0;cursor:crosshair;touch-action:none"></div>
+  </div>
+</section>
+
+<div style="margin:0 14px;display:flex;gap:8px">
+  <sc-for list="{{ranges}}" as="r" hint-placeholder-count="3">
+    <button type="button" onClick="{{r.pick}}" style="flex:1;height:34px;border-radius:17px;border:1px solid {{r.bd}};background:{{r.bg}};color:{{r.fg}};font:600 12px Jost,sans-serif;cursor:pointer">{{r.label}}</button>
+  </sc-for>
+</div>
+
+<section class="card" style="margin:0 14px;overflow:hidden">
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:10px 16px 8px">
+    <span style="display:flex;flex-direction:column"><span class="lb">мин</span><span class="cg" style="font-size:22px;font-weight:300;color:#F59A8E">{{mn}}</span></span>
+    <span style="display:flex;flex-direction:column"><span class="lb">среднее</span><span class="cg" style="font-size:22px;font-weight:300">{{av}}</span></span>
+    <span style="display:flex;flex-direction:column"><span class="lb">макс</span><span class="cg" style="font-size:22px;font-weight:300">{{mx}}</span></span>
+  </div>
+  <button type="button" class="dip" onClick="{{goDip}}"><span style="font-size:12px;color:#A3ADBD">20:47</span><span style="width:8px;height:8px;border-radius:50%;background:#F06A5A;box-shadow:0 0 8px #F06A5A"></span><span style="font-size:13px">Ток 27.6 → 2.1 А <span style="color:#A3ADBD">· 75 с · связь была</span></span><span style="color:#A3ADBD">›</span></button>
+  <button type="button" class="dip" onClick="{{goSag}}"><span style="font-size:12px;color:#A3ADBD">21:02</span><span style="width:8px;height:8px;border-radius:50%;background:#C8B5FF"></span><span style="font-size:13px">Сеть 218 → {{vmin}} В <span style="color:#A3ADBD">· 40 с</span></span><span style="color:#A3ADBD">›</span></button>
+</section>
+
+<nav class="nav" style="margin:auto 14px 14px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-radius:32px;background:rgba(20,26,44,.55);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.12)">
+  <a href="V2-Main.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M13 2.5 4.5 13.5h6.5l-1 8 8.5-11h-6.5z"></path></svg>Пульт</a>
+  <a href="V2-Charts.dc.html" style="color:#6FE3FF"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 17c3-1 4-8 7-8s3 5 6 5 3-6 5-8"></path></svg>Графики</a>
+  <a href="V2-Money.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="4" y="10" width="3.5" height="10" rx="1.75"></rect><rect x="10.25" y="5" width="3.5" height="15" rx="1.75"></rect><rect x="16.5" y="12" width="3.5" height="8" rx="1.75"></rect></svg>Деньги</a>
+  <a href="#"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6h12M6 12h12M6 18h7"></path></svg>Журнал</a>
+  <a href="P-Raw.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="18" cy="12" r="1.6"></circle></svg>Ещё</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { m: 'I', r: 'all', k: 94, py: null }; }
+  renderVals() {
+    const { m, r } = this.state;
+    const W = 358, X0 = 52, X1 = 352, Y0 = 10, Y1 = 238;
+    const T = 206, I = [], V = [], P = [], S = [];
+    for (let j = 0; j < T; j++) {
+      const t = j / 2;
+      let i = j < 2 ? 0 : j < 4 ? 14 : (t < 75 ? 27.6 : 28.6) + 0.35 * Math.sin(t * 0.7) + 0.2 * Math.sin(t * 2.3);
+      if (j === 94) i = 2.1; if (j === 95) i = 9.4;
+      const v = 218 + 2 * Math.sin(t * 0.3) + 1.2 * Math.sin(t * 1.7) - 28 * Math.exp(-Math.pow((t - 62) / 4, 2)) + (j === 94 ? 9 : 0);
+      I.push(i); V.push(v); P.push(i * v / 1000); S.push(t < 75 ? 28 : 30);
+    }
+    const C = {
+      I: { d: I, lo: 0, hi: 32, minorStep: 1, majorStep: 4, col: '#6FE3FF', unit: 'А', dec: 1 },
+      V: { d: V, lo: 180, hi: 236, minorStep: 2, majorStep: 8, col: '#C8B5FF', unit: 'В', dec: 1 },
+      P: { d: P, lo: 0, hi: 8, minorStep: 0.25, majorStep: 1, col: '#F4F7FB', unit: 'кВт', dec: 2 }
+    }[m];
+    const from = r === '15' ? T - 30 : r === '60' ? T - 120 : 0, n = T - from;
+    const x = j => X0 + (X1 - X0) * j / (n - 1);
+    const y = v => Y1 - (Y1 - Y0) * (Math.max(C.lo, Math.min(C.hi, v)) - C.lo) / (C.hi - C.lo);
+    const seg = C.d.slice(from);
+    const pts = seg.map((v, j) => [x(j), y(v)]);
+    let line = 'M' + pts[0][0].toFixed(1) + ' ' + pts[0][1].toFixed(1);
+    for (let q = 0; q < pts.length - 1; q++) {
+      const p0 = pts[q - 1] || pts[q], p1 = pts[q], p2 = pts[q + 1], p3 = pts[q + 2] || p2;
+      line += ' C' + (p1[0] + (p2[0] - p0[0]) / 6).toFixed(1) + ' ' + (p1[1] + (p2[1] - p0[1]) / 6).toFixed(1) + ' ' + (p2[0] - (p3[0] - p1[0]) / 6).toFixed(1) + ' ' + (p2[1] - (p3[1] - p1[1]) / 6).toFixed(1) + ' ' + p2[0].toFixed(1) + ' ' + p2[1].toFixed(1);
+    }
+    let minor = '', major = '', grid = '';
+    const labels = [];
+    for (let v = C.lo; v <= C.hi + 1e-9; v += C.minorStep) {
+      const yy = y(v).toFixed(1), isMaj = Math.abs(v / C.majorStep - Math.round(v / C.majorStep)) < 1e-6;
+      if (isMaj) { major += 'M41 ' + yy + 'H48 '; grid += 'M48 ' + yy + 'H354 '; labels.push({ v, y: +yy + 3.5 }); }
+      else minor += 'M44 ' + yy + 'H48 ';
+    }
+    const L = {};
+    for (let q = 0; q < 9; q++) { const lab = labels[q]; L['l' + q] = lab ? (C.dec === 2 ? lab.v.toFixed(0) : String(lab.v)) : ''; L['l' + q + 'y'] = lab ? lab.y.toFixed(1) : -20; }
+    const tm = j => { const s = Math.round(j * 30); const mm = Math.floor(s / 60); return String(20 + Math.floor(mm / 60)).padStart(2, '0') + ':' + String(mm % 60).padStart(2, '0') + (s % 60 ? ':30' : ':00'); };
+    const tShort = j => tm(j).slice(0, 5);
+    let xt = '';
+    [0, 0.5, 1].forEach(f => { xt += 'M' + x(Math.round(f * (n - 1))).toFixed(1) + ' 244V249 '; });
+    const k = Math.max(0, Math.min(n - 1, this.state.k - from)), gk = from + k;
+    const cx = x(k), cyv = y(seg[k]);
+    const py = this.state.py == null ? cyv : this.state.py;
+    const hVal = C.lo + (Y1 - py) / (Y1 - Y0) * (C.hi - C.lo);
+    const lastY = y(seg[n - 1]);
+    const mkIdx = m === 'V' ? 124 : 94;
+    const mkOn = mkIdx >= from;
+    const mkx = mkOn ? x(mkIdx - from) : -50, mky = mkOn ? y(C.d[mkIdx]) : -50;
+    const vmin = Math.min.apply(null, V);
+    const valid = seg.filter((v, j) => from + j >= 4);
+    const f = v => v.toFixed(C.dec);
+    const mn = Math.min.apply(null, valid), mx = Math.max.apply(null, valid), av = valid.reduce((s, v) => s + v, 0) / valid.length;
+    let spP = '';
+    S.slice(from).forEach((v, j) => { spP += (j ? 'L' : 'M') + x(j).toFixed(1) + ' ' + y(v).toFixed(1) + ' '; });
+    const tabs = [['I', 'Ток'], ['V', 'Сеть'], ['P', 'Мощность']].map(q => ({ label: q[1], pick: () => this.setState({ m: q[0], py: null }), bg: m === q[0] ? 'rgba(255,255,255,.12)' : 'transparent', fg: m === q[0] ? '#F4F7FB' : '#A3ADBD' }));
+    const ranges = [['15', '15 мин'], ['60', '1 час'], ['all', 'Вся сессия']].map(q => ({ label: q[1], pick: () => this.setState({ r: q[0], py: null }), bg: r === q[0] ? 'rgba(255,255,255,.12)' : 'transparent', fg: r === q[0] ? '#F4F7FB' : '#A3ADBD', bd: r === q[0] ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.15)' }));
+    return {
+      tabs, ranges, line, area: line + ' L' + X1 + ' ' + Y1 + ' L' + X0 + ' ' + Y1 + ' Z', grid, minor, major, ...L, xt,
+      x0: tShort(from), x1: tShort(from + Math.round((n - 1) / 2)), x2: tShort(T - 1), x0x: X0 + 8, x1x: x(Math.round((n - 1) / 2)).toFixed(1), x2x: X1 - 16,
+      col: C.col, unit: C.unit, spP, spOp: m === 'I' ? 0.6 : 0,
+      lastLine: 'M48 ' + lastY.toFixed(1) + 'H' + X1, lastTy: (lastY - 9).toFixed(1), lastTt: (lastY + 3.5).toFixed(1), lastV: f(seg[n - 1]),
+      mkx: mkx.toFixed ? mkx.toFixed(1) : mkx, mky: mky.toFixed ? mky.toFixed(1) : mky,
+      mklx: (mkx > 260 ? mkx - 96 : mkx + 9).toFixed(1), mkly: (mky > 200 ? mky - 10 : mky + 16).toFixed(1),
+      mkt: mkOn ? (m === 'V' ? vmin.toFixed(1) + ' В · 21:02' : f(C.d[94]) + ' ' + C.unit + ' · 20:47') : '',
+      cross: 'M' + cx.toFixed(1) + ' ' + Y0 + 'V244 M48 ' + py.toFixed(1) + 'H' + X1,
+      cx: cx.toFixed(1), cy: cyv.toFixed(1), hTy: (py - 9).toFixed(1), hTt: (py + 3.5).toFixed(1), hV: f(hVal),
+      tTx: (cx - 26).toFixed(1), tV: tShort(gk),
+      curT: '30.11 · ' + tm(gk), curV: f(seg[k]),
+      rI: I[gk].toFixed(1), rV: V[gk].toFixed(1), rP: P[gk].toFixed(2), rS: S[gk],
+      mn: f(mn), av: f(av), mx: f(mx), vmin: vmin.toFixed(1),
+      onMove: e => {
+        const b = e.currentTarget.getBoundingClientRect();
+        const fx = (e.clientX - b.left) / b.width * W, fy = (e.clientY - b.top) / b.height * 270;
+        const kk = Math.max(0, Math.min(n - 1, Math.round((fx - X0) / (X1 - X0) * (n - 1))));
+        this.setState({ k: from + kk, py: Math.max(Y0, Math.min(Y1, fy)) });
+      },
+      goDip: () => this.setState({ m: 'I', r: 'all', k: 94, py: null }),
+      goSag: () => this.setState({ m: 'V', r: 'all', k: 124, py: null })
+    };
+  }
+}
+</script>
+</body>
+</html>

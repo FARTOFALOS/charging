@@ -10,6 +10,9 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.animation.ValueAnimator;
+import android.widget.HorizontalScrollView;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -51,27 +54,42 @@ import java.util.Map;
  * Statistics (energy per day, sessions, outages, grid quality), More (events, raw data, settings).
  */
 public class MainActivity extends Activity {
-    static final int BG = 0xFF0B0F14, CARD = 0xFF151B23, CARD2 = 0xFF1B232D, TXT = 0xFFE6EDF3, MUTED = 0xFF8B98A5,
-            GREEN = 0xFF2EBD85, RED = 0xFFF6465D, YELLOW = 0xFFF0B90B, BLUE = 0xFF5B8DEF, GREY = 0xFF55606C;
-    static final String[] TAB_ICON = {"⚡", "🎛", "📈", "📊", "☰"};
-    static final String[] TAB_NAME = {"Главная", "Управление", "График", "Статистика", "Ещё"};
+    static final int BG = 0xFF090D16, CARD = 0xFF121A28, CARD2 = 0xFF1C2A3D, TXT = 0xFFF4F7FF, MUTED = 0xFFA2AFC2,
+            GREEN = 0xFF70E9BE, AMBER = 0xFFF3BC80, RED = 0xFFFF788E, YELLOW = 0xFF9BC5FF, BLUE = 0xFF9BC5FF, GREY = 0xFF54677F;
+    static final String[] TAB_NAME = {"Сейчас", "История", "Сценарии", "Ещё"};
+    static final int[] NAV_PANELS = {0, 3, 1, 4};
     /** Settings a debug/provisioning intent may set (never automations, limits or Telegram). */
     static final String[] EXTRA_KEYS = {Prefs.IP, Prefs.DEV_ID, Prefs.VERSION, Prefs.DP_CURRENT, Prefs.CURRENT_SCALE,
             Prefs.THRESHOLD, Prefs.DP_STATE, Prefs.STATE_ERROR, Prefs.DP_VOLTAGE, Prefs.DP_FAULT, Prefs.ALARM_MODE};
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private final FrameLayout[] panels = new FrameLayout[5];
-    private final TextView[] tabViews = new TextView[5];
+    private final TextView[] tabViews = new TextView[4];
+    private final Widgets.NavIcon[] navIcons = new Widgets.NavIcon[4];
+    private boolean resumed;
+    private static final int REQ_EXPORT_BACKUP = 4094;
+    private TextView connectionText, hCurrent, hEvent, hCommand, hCost;
+    private Button homeAction, homeApplyCurrent, homeGoal;
+    private SeekBar homeCurrentSlider;
+    private TextView homeSetpoint, homeCurrentHint;
+    private int homeCurrentMin, homeCurrentMax, homeCurrentDp = -1;
+    private boolean homeCurrentEdited, homeCurrentDragging, homeCurrentCanApply;
+    private Widgets.EnergyDial energyDial;
+    private TextView powerUnit;
+    private String hapticResultId = "";
+    private final ControlHaptics haptics = new ControlHaptics();
+    private View homeMeasurements;
+    private TextView gridValue, phaseDetail;
     private int tab = 0;
     private int startTab = -1;
     private int rangeHours = 6;
+    private TextView scenarioStatus;
     private int shownEvents = -1;
     private int moreSub = 0;
 
     // home
     private View dot;
     private TextView hTitle, hSub, mPow, mTemp, mEnergy, mTime, modeDesc, modeVoice, modeMelody, sessText, sessEst;
-    private Widgets.RingGauge ringA, ringV;
     private CandleChart homeChart;
     private long homeChartAt = 0;
     private LinearLayout sessCard;
@@ -88,7 +106,7 @@ public class MainActivity extends Activity {
     private boolean curDirty, delayDirty, timeDirty;
     private int curBarMax = -1;
     // chart
-    private CandleChart chartV, chartA;
+    private CandleChart chartV, chartA, chartPower, chartTemp;
     private TextView lastV, lastA, chartInfo;
     static final long[] TFS = {60000L, 5 * 60000L, 15 * 60000L, 30 * 60000L, 3600000L, 4 * 3600000L};
     static final String[] RANGE_NAMES = {"6 ч", "12 ч", "24 ч", "3 д", "Неделя", "Ночь", "Всё"};
@@ -97,6 +115,8 @@ public class MainActivity extends Activity {
     private long tfMs = 5 * 60000L;
     private int rangeSel = 0;
     private long chartAt = 0;
+    private boolean lineMode;
+    private long statsAt;
     // statistics / wallet
     private int stMode = 0;        // 0 week, 1 month, 2 year, 3 all
     private int stOffset = 0;      // how many periods back
@@ -130,9 +150,16 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
 
-        TextView title = tv("⚡ Контроль зарядки", 20, TXT, true);
-        title.setPadding(dp(16), dp(14), dp(16), dp(8));
-        root.addView(title);
+        LinearLayout brand = hbox();
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setPadding(dp(21), dp(10), dp(21), dp(10));
+        TextView title = tv(isPreview() ? "Зарядка · демо" : "Зарядка", 20, TXT, true);
+        title.setLetterSpacing(-.025f);
+        brand.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView car = tv("MODEL S · P85", 10, MUTED, true);
+        car.setLetterSpacing(0.08f);
+        brand.addView(car);
+        root.addView(brand);
 
         FrameLayout content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -144,15 +171,21 @@ public class MainActivity extends Activity {
 
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(CARD);
-        for (int i = 0; i < 5; i++) {
+        nav.setBackgroundColor(0xFF0C131F);
+        nav.setPadding(dp(10), dp(4), dp(10), dp(3));
+        View navRule = new View(this);
+        navRule.setBackgroundColor(0xFF1C293A);
+        root.addView(navRule, new LinearLayout.LayoutParams(-1, dp(1)));
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
-            TextView t = tv(TAB_ICON[i] + "\n" + TAB_NAME[i], 11, MUTED, false);
+            TextView t = tv(TAB_NAME[i], 11, MUTED, true);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(0, dp(8), 0, dp(8));
-            t.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { showTab(idx); }
-            });
+            t.setPadding(dp(2), dp(7), dp(2), dp(7));
+            navIcons[i] = new Widgets.NavIcon(i, dp(22), MUTED);
+            t.setCompoundDrawables(null, navIcons[i], null, null);
+            t.setCompoundDrawablePadding(dp(5));
+            t.setContentDescription(TAB_NAME[i]);
+            t.setOnClickListener(v -> { if (idx == 3) moreSub = 2; showTab(NAV_PANELS[idx]); });
             tabViews[i] = t;
             nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         }
@@ -160,10 +193,15 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         MonitorService.createChannels(this);
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        if (!isPreview() && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
-        showTab(startTab >= 0 ? startTab : 0);
+        if (b != null) moreSub = b.getInt("more_sub", moreSub);
+        showTab(startTab >= 0 ? startTab : b == null ? 0 : b.getInt("selected_panel", 0));
+        SharedPreferences prefs = Prefs.get(this);
+        if (!isPreview() && !MonitorService.running && prefs.getBoolean("monitor_requested", false)) {
+            startMonitoring(prefs.getBoolean("observe_only", false));
+        }
     }
 
     @Override
@@ -171,19 +209,31 @@ public class MainActivity extends Activity {
         super.onNewIntent(i);
         setIntent(i);
         applyExtras(i);
-        if (startTab >= 0) showTab(startTab);
+        if (isPreview() && startTab >= 0) showTab(startTab);
+        else if (Intent.ACTION_MAIN.equals(i.getAction()) || MonitorService.ACTION_OPEN_NOW.equals(i.getAction())) {
+            showTab(0);
+            View dashboard = panels[0].getChildAt(0);
+            if (dashboard instanceof ScrollView) dashboard.scrollTo(0, 0);
+        }
     }
 
-    @Override protected void onResume() { super.onResume(); h.post(refresh); }
-    @Override protected void onPause() { super.onPause(); h.removeCallbacks(refresh); }
+    @Override protected void onResume() { super.onResume(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); }
+    @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); }
+    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("selected_panel", tab); out.putInt("more_sub", moreSub); }
+
+    @Override public void onBackPressed() {
+        if (tab != 0) showTab(0);
+        else super.onBackPressed();
+    }
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             try {
-                refreshHome();
+                acknowledgeHaptic();
+                if (tab == 0) refreshHome();
                 if (tab == 1) refreshControl();
                 if (tab == 2) refreshChart();
-                if (tab == 3) refreshStats();
+                if (tab == 3 && System.currentTimeMillis() - statsAt >= 10000) refreshStats();
                 if (tab == 4) {
                     if (moreSub == 0) refreshEvents(false);
                     if (moreSub == 1) refreshData();
@@ -191,20 +241,43 @@ public class MainActivity extends Activity {
             } catch (RuntimeException e) {
                 android.util.Log.e("ChargeWatch", "UI refresh failed", e);
             }
-            h.postDelayed(this, 1000);
+            if (resumed) h.postDelayed(this, 1000);
         }
     };
 
     private void showTab(int i) {
+        if (i < 0 || i >= panels.length) i = 0;
         tab = i;
-        for (int k = 0; k < 5; k++) {
-            panels[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
-            tabViews[k].setTextColor(k == i ? YELLOW : MUTED);
+        for (int k = 0; k < panels.length; k++) panels[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
+        int nav = i == 0 ? 0 : i == 1 ? 2 : i == 4 && moreSub != 0 ? 3 : 1;
+        for (int k = 0; k < tabViews.length; k++) {
+            tabViews[k].setTextColor(k == nav ? BLUE : MUTED);
+            tabViews[k].setBackground(new RippleDrawable(ColorStateList.valueOf(0x229BC5FF),
+                    k == nav ? round(0xFF182438, 16) : round(0x00000000, 16), round(0xFFFFFFFF, 16)));
+            navIcons[k].setTint(k == nav ? BLUE : MUTED);
+            tabViews[k].setSelected(k == nav);
         }
+        if (i != 0 && energyDial != null) energyDial.stopAnimation();
+        if (i == 0) refreshHome();
         if (i == 1) refreshControl();
         if (i == 2) refreshChart();
         if (i == 3) refreshStats();
         if (i == 4) showMore(moreSub);
+    }
+
+    private void historyTabs(LinearLayout parent, int selected) {
+        LinearLayout row = hbox();
+        String[] labels = {"Сессии", "Графики", "События"};
+        for (int j = 0; j < labels.length; j++) {
+            final int n = j;
+            Button button = pill(labels[j], j == selected ? BLUE : CARD2, j == selected ? BG : TXT);
+            button.setTextSize(13);
+            button.setOnClickListener(v -> { if (n == 2) { moreSub = 0; showTab(4); } else showTab(n == 0 ? 3 : 2); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            lp.setMargins(j == 0 ? 0 : dp(6), 0, 0, 0);
+            row.addView(button, lp);
+        }
+        parent.addView(row, lp(-1, -2, 0, 0, 0, 14));
     }
 
     // ------------------------------------------------------------------ HOME
@@ -212,83 +285,159 @@ public class MainActivity extends Activity {
     private void buildHome(FrameLayout content) {
         LinearLayout box = panel(content, 0);
 
-        silenceBtn = pill("🔕  ВЫКЛЮЧИТЬ ЗВУК", RED, 0xFFFFFFFF);
-        silenceBtn.setVisibility(View.GONE);
-        silenceBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { Sound.stop(); }
-        });
-        box.addView(silenceBtn, lp(-1, dp(56), 0, 0, 0, 12));
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 600;
+        LinearLayout mainColumn = box, sideColumn = box;
+        if (wide) {
+            LinearLayout columns = hbox();
+            mainColumn = vbox(); sideColumn = vbox();
+            columns.addView(mainColumn, new LinearLayout.LayoutParams(0, -2, 1.15f));
+            LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(0, -2, 1f);
+            side.setMargins(dp(12), 0, 0, 0);
+            columns.addView(sideColumn, side);
+            box.addView(columns);
+        }
 
-        LinearLayout hero = card(box);
-        LinearLayout row = hbox();
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout hero = vbox();
+        mainColumn.addView(hero, lp(-1, -2, 0, 3, 0, 12));
+        LinearLayout statusRow = hbox();
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
         dot = new View(this);
         dot.setBackground(oval(GREY));
-        row.addView(dot, lp(dp(14), dp(14), 0, 0, 12, 0));
-        LinearLayout col = vbox();
-        hTitle = tv("Мониторинг выключен", 22, TXT, true);
-        hSub = tv("", 13, MUTED, false);
-        col.addView(hTitle);
-        col.addView(hSub);
-        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        hero.addView(row);
-
-        LinearLayout rings = card(box);
-        LinearLayout rr = hbox();
-        ringA = new Widgets.RingGauge(this);
-        ringV = new Widgets.RingGauge(this);
-        ringV.setZones(new float[]{195, 207, 245, 255}, new int[]{RED, YELLOW, GREEN, YELLOW, RED});
-        rr.addView(ringA, new LinearLayout.LayoutParams(0, dp(170), 1f));
-        rr.addView(ringV, new LinearLayout.LayoutParams(0, dp(170), 1f));
-        rings.addView(rr);
-
-        LinearLayout r2 = hbox(), r3 = hbox();
-        mPow = tile(r2, "Мощность");
-        mTemp = tile(r2, "Температура");
-        mEnergy = tile(r3, "Энергия сессии");
-        mTime = tile(r3, "Время сессии");
-        box.addView(r2, lp(-1, -2, 0, 0, 0, 8));
-        box.addView(r3, lp(-1, -2, 0, 0, 0, 12));
-
-        toggleBtn = pill("▶  Включить мониторинг", GREEN, 0xFF04130D);
-        toggleBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onToggle(); }
+        statusRow.addView(dot, lp(dp(7), dp(7), 0, 0, 8, 0));
+        connectionText = tv("Мониторинг выключен", 12, MUTED, true);
+        connectionText.setOnClickListener(view -> {
+            if (!MonitorService.running || !MonitorService.observationOnly) return;
+            confirm("Разрешить управление?", "После переключения доступны ручные команды и включённые сценарии.",
+                    () -> startService(new Intent(this, MonitorService.class).setAction(MonitorService.ACTION_ALLOW_CONTROL)));
         });
-        box.addView(toggleBtn, lp(-1, dp(60), 0, 0, 0, 12));
+        statusRow.addView(connectionText, new LinearLayout.LayoutParams(0, -2, 1));
+        hero.addView(statusRow, lp(-1, -2, 5, 0, 5, 0));
+        hTitle = tv("Зарядка", 30, TXT, true);
+        hTitle.setLetterSpacing(-.04f);
+        hero.addView(hTitle, lp(-1, -2, 5, 8, 5, 0));
+        hSub = tv("", 13, MUTED, false);
+        hero.addView(hSub, lp(-1, -2, 5, 4, 5, 0));
 
-        sessCard = card(box);
-        sessCard.addView(tv("Текущая сессия", 15, TXT, true));
-        sessText = tv("", 14, TXT, false);
-        sessCard.addView(sessText, lp(-1, -2, 0, 8, 0, 0));
-        sessBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        sessBar.setMax(100);
-        sessBar.setProgressTintList(ColorStateList.valueOf(GREEN));
-        sessBar.setProgressBackgroundTintList(ColorStateList.valueOf(CARD2));
-        sessCard.addView(sessBar, lp(-1, dp(10), 0, 10, 0, 0));
-        sessEst = tv("", 13, MUTED, false);
-        sessCard.addView(sessEst, lp(-1, -2, 0, 6, 0, 0));
-        sessCard.setVisibility(View.GONE);
+        FrameLayout instrument = new FrameLayout(this);
+        energyDial = new Widgets.EnergyDial(this);
+        instrument.addView(energyDial, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout dialText = vbox();
+        dialText.setGravity(Gravity.CENTER);
+        TextView powerLabel = tv("МОЩНОСТЬ", 10, MUTED, true);
+        powerLabel.setLetterSpacing(.15f);
+        powerLabel.setGravity(Gravity.CENTER);
+        dialText.addView(powerLabel);
+        LinearLayout bigValue = hbox();
+        bigValue.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        mPow = tv("—", 42, TXT, false);
+        mPow.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mPow.setLetterSpacing(-.055f);
+        bigValue.addView(mPow);
+        powerUnit = tv("кВт", 16, MUTED, true);
+        bigValue.addView(powerUnit, lp(-2, -2, 5, 0, 0, 7));
+        dialText.addView(bigValue, lp(-2, -2, 0, 2, 0, 4));
+        FrameLayout.LayoutParams center = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        center.leftMargin = dp(24); center.rightMargin = dp(24);
+        instrument.addView(dialText, center);
+        hero.addView(instrument, lp(-1, dp(wide ? 164 : 154), 0, 2, 0, 0));
+        homeMeasurements = instrument;
 
-        LinearLayout sp = card(box);
-        LinearLayout sph = hbox();
-        sph.addView(tv("Напряжение сети · последние 6 часов", 14, TXT, true), new LinearLayout.LayoutParams(0, -2, 1f));
-        sph.addView(tv("подробнее ›", 12, MUTED, false));
-        sp.addView(sph, lp(-1, -2, 0, 0, 0, 8));
+        buildHomeCurrent(hero);
+
+        LinearLayout summary = hbox();
+        summary.setPadding(dp(15), dp(10), dp(9), dp(10));
+        summary.setBackground(round(0xFF101A2A, 18));
+        mEnergy = homeStat(summary, "Энергия");
+        gridValue = homeStat(summary, "Сеть");
+        mTime = homeStat(summary, "Время");
+        hero.addView(summary, lp(-1, -2, 0, 0, 0, 0));
+
+        homeAction = pill("Включить мониторинг", BLUE, BG);
+        homeAction.setOnClickListener(v -> primaryAction());
+        homeAction.setOnLongClickListener(v -> {
+            if (MonitorService.running || isPreview()) return false;
+            startMonitoring(true);
+            return true;
+        });
+        hero.addView(homeAction, lp(-1, -2, 0, 9, 0, 0));
+
+        silenceBtn = pill("Выключить звук тревоги", RED, BG);
+        silenceBtn.setOnClickListener(v -> Sound.stop());
+        hero.addView(silenceBtn, lp(-1, -2, 0, 8, 0, 0));
+        silenceBtn.setVisibility(View.GONE);
+        hCommand = tv("", 12, MUTED, false);
+        hero.addView(hCommand, lp(-1, -2, 0, 8, 0, 0));
+
+        LinearLayout live = card(sideColumn);
+        LinearLayout liveTitle = hbox();
+        liveTitle.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout graphLabels = vbox();
+        graphLabels.addView(tv("Напряжение", 14, TXT, true));
+        graphLabels.addView(tv("График за 6 ч  ›", 12, BLUE, false), lp(-1, -2, 0, 3, 0, 0));
+        liveTitle.addView(graphLabels, new LinearLayout.LayoutParams(0, -2, 1));
         homeChart = new CandleChart(this, true);
         homeChart.setInteractive(false);
+        homeChart.setLineMode(true);
+        homeChart.setOverview(true);
         homeChart.setTimeframe(5 * 60000L);
         homeChart.showRange(6 * 3600000L);
-        sp.addView(homeChart, new LinearLayout.LayoutParams(-1, dp(150)));
-        sp.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showTab(2); }
-        });
+        liveTitle.addView(homeChart, new LinearLayout.LayoutParams(0, dp(40), 1));
+        live.addView(liveTitle);
+        live.setOnClickListener(v -> showTab(2));
+        phaseDetail = tv("", 12, MUTED, false);
+        mTemp = tv("", 12, MUTED, false);
+        live.addView(mTemp);
+        live.addView(phaseDetail, lp(-1, -2, 0, 6, 0, 0));
 
-        LinearLayout mode = card(box);
+        LinearLayout wallet = card(sideColumn);
+        LinearLayout walletRow = hbox();
+        walletRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout walletNames = vbox();
+        walletNames.addView(tv("Стоимость сессии", 14, TXT, true));
+        TextView tariff = tv("Кошелёк", 12, BLUE, false);
+        walletNames.addView(tariff, lp(-1, -2, 0, 3, 0, 0));
+        walletRow.addView(walletNames, new LinearLayout.LayoutParams(0, -2, 1));
+        hCost = tv("—", 17, TXT, true);
+        walletRow.addView(hCost);
+        walletRow.addView(tv("›", 20, BLUE, true), lp(-2, -2, 9, 0, 0, 0));
+        wallet.addView(walletRow);
+        wallet.setMinimumHeight(dp(56));
+        wallet.setOnClickListener(v -> showTab(3));
+
+        sessCard = card(sideColumn);
+        LinearLayout goalHeader = hbox();
+        goalHeader.setGravity(Gravity.CENTER_VERTICAL);
+        goalHeader.addView(tv("Цель и выезд", 16, TXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        homeGoal = pill("Настроить", CARD2, BLUE);
+        homeGoal.setTextSize(12);
+        homeGoal.setOnClickListener(v -> editGoal());
+        goalHeader.addView(homeGoal);
+        sessCard.addView(goalHeader);
+        sessText = tv("", 14, TXT, false);
+        sessCard.addView(sessText, lp(-1, -2, 0, 5, 0, 0));
+        sessBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        sessBar.setMax(100);
+        sessBar.setProgressTintList(ColorStateList.valueOf(BLUE));
+        sessBar.setProgressBackgroundTintList(ColorStateList.valueOf(CARD2));
+        sessCard.addView(sessBar, lp(-1, dp(8), 0, 7, 0, 0));
+        sessEst = tv("", 13, MUTED, false);
+        sessCard.addView(sessEst, lp(-1, -2, 0, 6, 0, 0));
+
+        LinearLayout journal = card(mainColumn);
+        journal.addView(tv("Последнее событие", 14, TXT, true));
+        hEvent = tv("", 13, MUTED, false);
+        journal.addView(hEvent, lp(-1, -2, 0, 6, 0, 8));
+        journal.setOnClickListener(v -> { moreSub = 0; showTab(4); });
+        toggleBtn = pill("Включить мониторинг", CARD2, TXT);
+        toggleBtn.setOnClickListener(v -> onToggle());
+        mainColumn.addView(toggleBtn, lp(-1, -2, 0, 0, 0, 12));
+
+        LinearLayout mode = card(sideColumn);
         mode.addView(tv("Как сообщать о событиях", 15, TXT, true));
         LinearLayout mrow = hbox();
         mrow.setGravity(Gravity.CENTER_VERTICAL);
-        modeVoice = tv("🔊 Голос", 14, TXT, true);
-        modeMelody = tv("🎵 Мелодия", 14, MUTED, false);
+        modeVoice = tv("Голос", 14, TXT, true);
+        modeMelody = tv("Мелодия", 14, MUTED, false);
         modeSw = new Switch(this);
         modeSw.setChecked(Prefs.melodyMode(this));
         modeSw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -305,12 +454,111 @@ public class MainActivity extends Activity {
         mode.addView(mrow, lp(-1, -2, 0, 10, 0, 6));
         modeDesc = tv("", 13, MUTED, false);
         mode.addView(modeDesc);
+        flagSwitch(mode, "Вибрация управления", Prefs.CONTROL_HAPTICS);
         Button test = pill("Проверить звук", CARD2, TXT);
         test.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { testSound(); }
         });
         mode.addView(test, lp(-1, dp(44), 0, 12, 0, 0));
         updateModeUi();
+    }
+
+    private void buildHomeCurrent(LinearLayout container) {
+        LinearLayout card = vbox();
+        card.setPadding(dp(13), dp(10), dp(13), dp(9));
+        card.setBackground(round(CARD, 18));
+        LinearLayout header = hbox();
+        LinearLayout actual = vbox();
+        actual.addView(tv("Фактический ток", 12, MUTED, false));
+        hCurrent = tv("— А", 30, TXT, true);
+        actual.addView(hCurrent, lp(-1, -2, 0, 1, 0, 0));
+        header.addView(actual, new LinearLayout.LayoutParams(0, -2, 1));
+        homeSetpoint = tv("Задано — А", 14, BLUE, true);
+        homeSetpoint.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        header.addView(homeSetpoint, new LinearLayout.LayoutParams(-2, -1));
+        card.addView(header);
+
+        homeCurrentSlider = new SeekBar(this);
+        homeCurrentSlider.setContentDescription("Задать ток зарядки, в амперах");
+        homeCurrentSlider.setProgressTintList(ColorStateList.valueOf(BLUE));
+        homeCurrentSlider.setThumbTintList(ColorStateList.valueOf(TXT));
+        card.addView(homeCurrentSlider, lp(-1, dp(48), 0, 0, 0, 0));
+        LinearLayout footer = hbox();
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        homeCurrentHint = tv("", 12, MUTED, false);
+        footer.addView(homeCurrentHint, new LinearLayout.LayoutParams(0, -2, 1));
+        homeApplyCurrent = pill("Применить", BLUE, BG);
+        homeApplyCurrent.setTextSize(13);
+        homeApplyCurrent.setEnabled(false);
+        homeApplyCurrent.setOnClickListener(v -> applyHomeCurrent());
+        footer.addView(homeApplyCurrent, lp(-2, -2, 8, 0, 0, 0));
+        card.addView(footer);
+        container.addView(card, lp(-1, -2, 0, 0, 0, 9));
+
+        homeCurrentSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
+                if (!user) return;
+                homeCurrentEdited = true;
+                haptics.tick(MainActivity.this);
+                refreshHome();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { homeCurrentDragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) { homeCurrentDragging = false; refreshHome(); }
+        });
+    }
+
+    private void refreshHomeCurrent(double amps, double set, boolean fresh, boolean currentFresh,
+                                    boolean controllable, int[] spec, long now) {
+        hCurrent.setText(metric(amps, " А", 1));
+        hCurrent.setTextColor(currentFresh ? TXT : MUTED);
+        hCurrent.setContentDescription((currentFresh ? "Фактический ток " : "Последний известный ток ") +
+                metric(amps, " ампер", 1));
+        TelemetrySnapshot snapshot = MonitorService.telemetry;
+        int cap = spec == null ? 0 : (int) Math.min(spec[2], Prefs.num(this, Prefs.MAX_AMPS));
+        int min = spec == null ? 0 : spec[1], dpId = spec == null ? -1 : spec[0];
+        boolean range = spec != null && cap >= min;
+        boolean known = spec != null && snapshot.fresh("113", now) && Double.isFinite(set);
+        if (homeCurrentDp != dpId || homeCurrentMax != cap || homeCurrentMin != min) {
+            homeCurrentEdited = false;
+            homeCurrentDragging = false;
+            homeCurrentDp = dpId; homeCurrentMax = cap; homeCurrentMin = min;
+            homeCurrentSlider.setMax(Math.max(0, cap - min));
+        }
+        boolean adjustable = range && known && controllable;
+        if (!fresh || !range) homeCurrentEdited = false;
+        if (!homeCurrentDragging && !homeCurrentEdited && range && Double.isFinite(set))
+            homeCurrentSlider.setProgress(Math.max(0, Math.min(cap - min, (int) set - min)));
+        int requested = min + homeCurrentSlider.getProgress();
+        boolean edited = homeCurrentEdited && range && known && requested != set;
+        homeCurrentCanApply = adjustable && edited && !homeCurrentDragging;
+        homeCurrentSlider.setEnabled(adjustable);
+        homeCurrentSlider.setAlpha(adjustable ? 1f : .55f);
+        homeApplyCurrent.setEnabled(homeCurrentCanApply);
+        homeApplyCurrent.setAlpha(homeCurrentCanApply ? 1f : .45f);
+        homeSetpoint.setText(edited ? "Новый ток " + requested + " А" :
+                Double.isFinite(set) ? "Задано " + (int) set + " А" : "Задано — А");
+        String hint = !fresh ? "Ожидаем свежие данные"
+                : MonitorService.observationOnly ? "Только наблюдение"
+                : spec == null || !known ? "Диапазон ещё не получен"
+                : !range ? "Задайте предел линии"
+                : !controllable ? "Управление временно недоступно"
+                : edited ? "На станции " + (int) set + " А" : min + "–" + cap + " А · предел линии";
+        homeCurrentHint.setText(hint);
+        boolean configureLimit = fresh && known && !range && !MonitorService.observationOnly;
+        homeCurrentHint.setOnClickListener(configureLimit ? v -> { moreSub = 2; showTab(4); } : null);
+        homeCurrentHint.setTextColor(configureLimit ? BLUE : MUTED);
+    }
+
+    private void applyHomeCurrent() {
+        if (!homeCurrentCanApply) return;
+        final int amps = homeCurrentMin + homeCurrentSlider.getProgress();
+        final String dpId = String.valueOf(homeCurrentDp);
+        confirm("Задать " + amps + " А?", "Станция получит новый предел тока.", () -> {
+            homeCurrentEdited = false;
+            if (isPreview()) { toast("Демонстрация: команда станции не отправлялась"); refreshHome(); return; }
+            send("Ток " + amps + " А", dpId, amps);
+            refreshHome();
+        });
     }
 
     private void updateModeUi() {
@@ -323,8 +571,8 @@ public class MainActivity extends Activity {
         modeMelody.setTextColor(melody ? TXT : MUTED);
         modeMelody.setTypeface(null, melody ? Typeface.BOLD : Typeface.NORMAL);
         modeDesc.setText(melody
-                ? "Мелодия играет без остановки, пока вы сами её не выключите (кнопка здесь или в уведомлении). Звучит только при проблемах."
-                : "Телефон один раз скажет, что случилось: «Lost connection», «Charge started», «Charge complete», «Charging stopped», «Charger error». Выключать ничего не нужно.");
+                ? "При сбое мелодия звучит до отключения в приложении или уведомлении."
+                : "Телефон озвучит событие один раз.");
     }
 
     private void testSound() {
@@ -334,108 +582,287 @@ public class MainActivity extends Activity {
     }
 
     private void onToggle() {
+        if (isPreview()) { toast("Демонстрационная версия"); return; }
         if (MonitorService.running) {
             startService(new Intent(this, MonitorService.class).setAction(MonitorService.ACTION_STOP));
             return;
         }
-        save();
-        if (Prefs.str(this, Prefs.DEV_ID).trim().isEmpty() || Prefs.str(this, Prefs.KEY).length() != 16) {
+        startMonitoring(false);
+    }
+
+    private void startMonitoring(boolean observationOnly) {
+        if (Prefs.str(this, Prefs.DEV_ID).trim().isEmpty() ||
+                Prefs.str(this, Prefs.KEY).getBytes(java.nio.charset.StandardCharsets.UTF_8).length != 16) {
             Toast.makeText(this, "Откройте «Ещё → Настройки»: нужны Device ID и local key из 16 символов", Toast.LENGTH_LONG).show();
             showTab(4);
             showMore(2);
             return;
         }
-        startForegroundService(new Intent(this, MonitorService.class));
+        Intent start = new Intent(this, MonitorService.class);
+        if (observationOnly) start.setAction(MonitorService.ACTION_OBSERVE);
+        startForegroundService(start);
+    }
+
+    private TextView homeStat(LinearLayout row, String label) {
+        LinearLayout column = vbox();
+        column.setPadding(0, 0, dp(8), 0);
+        column.addView(tv(label, 11, MUTED, false));
+        TextView value = tv("—", 14, TXT, true);
+        column.addView(value, lp(-1, -2, 0, 4, 0, 0));
+        row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        return value;
+    }
+
+    private boolean fresh() {
+        return MonitorService.running && MonitorService.connected
+                && MonitorService.telemetry.isFresh(System.currentTimeMillis());
+    }
+
+    private String observedState(long now) {
+        TelemetrySnapshot reading = MonitorService.telemetry;
+        String key = Prefs.str(this, Prefs.DP_STATE);
+        return reading.fresh(key, now) ? String.valueOf(reading.values.get(key)) : "";
+    }
+
+    private boolean canStart(String state) {
+        return "connect".equals(state) || "wait_charing".equals(state) || "finish".equals(state);
     }
 
     private void refreshHome() {
-        boolean on = MonitorService.running;
-        toggleBtn.setText(on ? "■  Выключить мониторинг" : "▶  Включить мониторинг");
-        toggleBtn.setBackground(round(on ? CARD2 : GREEN, 16));
-        toggleBtn.setTextColor(on ? RED : 0xFF04130D);
-        silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
-
-        JSONObject d = on ? parse(MonitorService.lastDps) : new JSONObject();
-        double sc = Prefs.num(this, Prefs.CURRENT_SCALE);
-        double thr = Prefs.num(this, Prefs.THRESHOLD);
-        String state = str(d, Prefs.str(this, Prefs.DP_STATE));
-        String status = MonitorService.lastStatus;
-
-        int color; String head; String sub;
-        if (!on) {
-            color = GREY; head = "Мониторинг выключен";
-            sub = "Батарея не расходуется. Нажмите «Включить», чтобы следить за зарядкой.";
-        } else if (status.startsWith("Нет связи") || status.startsWith("Ищу") || status.startsWith("Определяю") || status.startsWith("Запуск")) {
-            color = RED; head = status.startsWith("Нет связи") ? "Нет связи с зарядкой" : "Подключаюсь…";
-            sub = status;
-        } else {
-            head = stateText(state);
-            color = "charing".equals(state) ? GREEN : "error".equals(state) ? RED : "finish".equals(state) ? BLUE : YELLOW;
-            sub = MonitorService.lastEvent.isEmpty() ? "Связь есть" : "Последнее событие: " + MonitorService.lastEvent;
-        }
-        hTitle.setText(head);
-        hSub.setText(sub);
-        dot.setBackground(oval(color));
-
-        double a = num(str(d, Prefs.str(this, Prefs.DP_CURRENT)), Double.NaN) / (sc == 0 ? 1 : sc);
-        double v = num(str(d, Prefs.str(this, Prefs.DP_VOLTAGE)), Double.NaN) / 10.0;
+        if (isPreview()) PreviewState.refresh();
+        long now = System.currentTimeMillis();
+        TelemetrySnapshot reading = MonitorService.telemetry;
+        long age = reading.receivedAt == 0 ? Long.MAX_VALUE : Math.max(0, now - reading.receivedAt);
+        boolean running = MonitorService.running, fresh = fresh(), hasReading = running && reading.receivedAt > 0;
+        String state = observedState(now);
+        String currentKey = Prefs.str(this, Prefs.DP_CURRENT);
+        double amps = reading.number(currentKey, Prefs.num(this, Prefs.CURRENT_SCALE), now);
+        double volts = reading.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
+        double kw = reading.number("109", 10, now);
+        double temp = reading.number("110", 10, now);
+        double fault = reading.number(Prefs.str(this, Prefs.DP_FAULT), 1, now);
+        double lowV = Prefs.num(this, Prefs.LOW_V), highV = Prefs.num(this, Prefs.HIGH_V);
+        double maxTemp = Prefs.num(this, Prefs.TEMP_MAX);
+        String liveWarning = "";
+        if (fresh && maxTemp > 0 && temp > maxTemp) liveWarning = "Нагрев станции · " + metric(temp, " °C", 1);
+        else if (fresh && lowV > 0 && volts > 50 && volts < lowV) liveWarning = "Низкое напряжение · " + metric(volts, " В", 1);
+        else if (fresh && highV > 0 && volts > highV) liveWarning = "Высокое напряжение · " + metric(volts, " В", 1);
         int[] spec = MonitorService.currentSpec();
-        int setA = spec == null ? -1 : (int) num(str(d, String.valueOf(spec[0])), -1);
-        float maxA = spec == null ? 32 : spec[2];
-        boolean haveA = on && !Double.isNaN(a), haveV = on && !Double.isNaN(v) && v > 0;
-        ringA.set(haveA ? (float) a : 0, 0, maxA, haveA ? (a >= thr ? GREEN : RED) : GREY,
-                haveA ? f1(a) : "—", "А", setA > 0 ? "Ток · задано " + setA + " А" : "Ток");
-        int vc = !haveV ? GREY : (v < 195 || v > 255) ? RED : (v < 207 || v > 245) ? YELLOW : GREEN;
-        ringV.set(haveV ? (float) v : 170, 170, 270, vc, haveV ? String.format(Locale.US, "%.0f", v) : "—", "В", "Напряжение сети");
+        double set = spec == null ? Double.NaN : reading.number(String.valueOf(spec[0]), 1, now);
+        boolean charging = fresh && Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
+        boolean bad = "error".equals(state) || Double.isFinite(fault) && fault != 0;
+        boolean pending = MonitorService.lastCommand != null &&
+                (MonitorService.lastCommand.status == CommandResult.Status.QUEUED
+                || MonitorService.lastCommand.status == CommandResult.Status.SENT
+                || MonitorService.lastCommand.status == CommandResult.Status.ACKNOWLEDGED);
 
-        mPow.setText(on ? fmtOr(str(d, "109"), 10, " кВт") : "—");
-        mTemp.setText(on ? fmtOr(str(d, "110"), 10, " °C") : "—");
-        mEnergy.setText(on ? fmtOr(str(d, "112"), 10, " кВт·ч") : "—");
-        String ct = on ? str(d, "120") : "";
-        mTime.setText(ct.isEmpty() ? "—" : ct);
-
-        // current session card with cost and estimated battery percentage
-        boolean charging = on && haveA && a >= thr;
-        sessCard.setVisibility(charging ? View.VISIBLE : View.GONE);
-        if (charging) {
-            double kwh = num(str(d, "112"), 0) / 10.0;
-            double kw = num(str(d, "109"), 0) / 10.0;
-            String cur = Prefs.str(this, Prefs.CURRENCY);
-            double dayK = MonitorService.liveKwhDay, nightK = MonitorService.liveKwhNight;
-            double money = dayK * Tariff.dayPrice(this) + nightK * Tariff.nightPrice(this);
-            if (dayK + nightK <= 0) money = kwh * Tariff.priceAt(this, System.currentTimeMillis());
-            boolean night = Tariff.nightAt(this, System.currentTimeMillis());
-            StringBuilder sb = new StringBuilder();
-            sb.append(f2(kwh)).append(" кВт·ч  ·  ").append(f1(kw)).append(" кВт  ·  ").append(f2(money)).append(' ').append(cur);
-            sb.append('\n').append(night ? "🌙 Ночной" : "☀ Дневной").append(" тариф: ")
-                    .append(f2(Tariff.priceAt(this, System.currentTimeMillis()))).append(' ').append(cur).append("/кВт·ч");
-            if (!MonitorService.liveSource.isEmpty()) sb.append("\nСтарт: ").append(MonitorService.liveSource);
-            sessText.setText(sb.toString());
-            double est = MonitorService.estimatePercent(this, kwh);
-            double target = Prefs.num(this, Prefs.TARGET_PCT);
-            if (!Double.isNaN(est)) {
-                sessBar.setVisibility(View.VISIBLE);
-                sessBar.setProgress((int) Math.max(0, Math.min(100, est)));
-                String eta = "";
-                if (kw > 0.2 && est < target) {
-                    double remKwh = (target - est) / 100.0 * Prefs.num(this, Prefs.CAR_KWH) / (Prefs.num(this, Prefs.EFF) / 100.0);
-                    eta = "  ·  до цели ≈ " + dur((long) (remKwh / kw * 3600000));
+        int color = GREY;
+        String title = "Мониторинг выключен", detail = "";
+        String link = "Наблюдение не запущено";
+        if (running && !fresh) {
+            boolean offline = hasReading ? age >= 20000 : now - MonitorService.monitorStartedAt >= 20000;
+            color = offline ? RED : AMBER;
+            title = offline ? "Нет связи со станцией" : hasReading ? "Показания устарели" : "Подключение к станции";
+            detail = offline && MonitorService.offlineAfterLow ? "Связь пропала после замера тока ниже порога."
+                    : offline || hasReading ? "Проверьте Wi-Fi и питание станции." : "Ожидается первый ответ по Wi-Fi.";
+            link = hasReading ? "Последний ответ " + age / 1000 + " с назад" : "Опрос по Wi-Fi";
+        } else if (fresh) {
+            link = "Связь активна · " + age / 1000 + " с назад";
+            color = bad ? RED : charging ? GREEN : "finish".equals(state) ? BLUE : AMBER;
+            title = bad ? "Сбой зарядки" : charging ? "Идёт зарядка"
+                    : "charing".equals(state) && Double.isFinite(amps) ? "Подача тока прервалась" : stateText(state);
+            boolean lowDuringSession = Double.isFinite(amps) && !charging && !MonitorService.liveSource.isEmpty()
+                    && !"finish".equals(state) && !"no_connet".equals(state);
+            if (!bad && lowDuringSession) title = "Ток ниже порога";
+            detail = bad && Double.isFinite(fault) && fault != 0 ? MonitorService.faultNames((int) fault)
+                    : bad ? "Станция сообщила об ошибке."
+                    : charging ? ""
+                    : lowDuringSession ? "Станция отвечает. Последний замер " + metric(amps, " А", 1) + "."
+                    : "wait_rfid".equals(state) ? "Станция ожидает карту RFID."
+                    : Prefs.flag(this, Prefs.MANUAL_HOLD) ? "Автоматический запуск приостановлен."
+                    : "finish".equals(state) ? "Станция сообщила о завершении." : "Поток энергии сейчас не наблюдается.";
+        }
+        if (!bad && !liveWarning.isEmpty()) detail = liveWarning;
+        dot.setBackground(oval(color));
+        connectionText.setText(link);
+        connectionText.setClickable(running && MonitorService.observationOnly);
+        connectionText.setTextColor(color == GREY ? MUTED : color);
+        hTitle.setText(title);
+        hSub.setText(detail);
+        hSub.setTextColor(bad ? RED : liveWarning.isEmpty() ? MUTED : AMBER);
+        hSub.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
+        if (fresh && MonitorService.observationOnly) connectionText.setText(link + " · только чтение");
+        if (hasReading && !fresh) {
+            kw = rawValue(reading, "109", 10);
+            amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+            volts = rawValue(reading, Prefs.str(this, Prefs.DP_VOLTAGE), 10);
+            temp = rawValue(reading, "110", 10);
+        }
+        mPow.setText(metric(hasReading ? kw : Double.NaN, "", 1));
+        powerUnit.setVisibility(Double.isFinite(kw) ? View.VISIBLE : View.GONE);
+        homeMeasurements.setAlpha(fresh ? 1 : .62f);
+        mTemp.setText(Double.isFinite(temp) ? "Станция " + metric(temp, " °C", 1) : "");
+        mTemp.setVisibility(Double.isFinite(temp) ? View.VISIBLE : View.GONE);
+        gridValue.setText(metric(hasReading ? volts : Double.NaN, " В", 0));
+        gridValue.setTextColor(fresh && volts > 50 && (lowV > 0 && volts < lowV || highV > 0 && volts > highV) ? AMBER : TXT);
+        mTemp.setAlpha(fresh ? 1 : .52f);
+        gridValue.setAlpha(fresh ? 1 : .52f);
+        StringBuilder phase = new StringBuilder();
+        if (fresh) {
+            for (int n = 0; n < 3; n++) {
+                double phaseV = reading.number(String.valueOf(102 + n), 10, now);
+                double phaseA = reading.number(String.valueOf(105 + n), 10, now);
+                if (n > 0 && (phaseV > 0 || phaseA > 0)) {
+                    if (phase.length() > 0) phase.append("   ·   ");
+                    phase.append((char)('A' + n)).append("  ").append(metric(phaseV, " В", 0))
+                         .append(" / ").append(metric(phaseA, " А", 1));
                 }
-                sessEst.setText("≈ " + String.format(Locale.US, "%.0f", est) + " % (оценка по отданной энергии, старт "
-                        + String.format(Locale.US, "%.0f", Prefs.num(this, Prefs.START_PCT)) + " %, цель "
-                        + String.format(Locale.US, "%.0f", target) + " %)" + eta);
-            } else {
-                sessBar.setVisibility(View.GONE);
-                sessEst.setText("");
+            }
+            double temp2 = reading.number("111", 10, now);
+            if (temp2 != 0 && Double.isFinite(temp2)) {
+                if (phase.length() > 0) phase.append("\n");
+                phase.append("Датчик станции 2: ").append(metric(temp2, " °C", 1));
             }
         }
+        phaseDetail.setVisibility(phase.length() == 0 ? View.GONE : View.VISIBLE);
+        phaseDetail.setText(phase.toString());
+        energyDial.update(spec != null && Double.isFinite(amps) ? (float) (amps / spec[2]) : 0,
+                spec != null && Double.isFinite(set) ? (float) (set / spec[2]) : Float.NaN,
+                bad ? RED : fresh ? BLUE : GREY, charging && resumed && tab == 0 && !bad);
 
-        // mini candle chart of the last 6 hours (refreshed every 10 s)
-        long tNow = System.currentTimeMillis();
-        if (tNow - homeChartAt > 10000) {
-            homeChartAt = tNow;
-            homeChart.setBase(History.candlesSince(tNow - 7 * 3600000L), History.events(), tNow);
+        boolean session = running && !MonitorService.liveSource.isEmpty();
+        double energy = session && MonitorService.liveEnergyKnown ? MonitorService.liveKwhTotal : Double.NaN;
+        mEnergy.setText(metric(energy, " кВт·ч", 1));
+        hCost.setText(Double.isFinite(energy) ? (MonitorService.liveKwhUnknown > 0 ? "от " : "") +
+                metric(MonitorService.liveCostKnown, " " + Prefs.str(this, Prefs.CURRENCY), 2) : "—");
+        String duration = fresh && reading.fresh("120", now) ? String.valueOf(reading.values.get("120")) : "";
+        mTime.setText(duration.isEmpty() ? "—" : duration);
+        CommandResult command = MonitorService.lastCommand;
+        hCommand.setVisibility(command == null ? View.GONE : View.VISIBLE);
+        if (command != null) {
+            hCommand.setText(command.label + " · " + command.detail);
+            hCommand.setTextColor(command.status == CommandResult.Status.REJECTED || command.status == CommandResult.Status.UNKNOWN ? AMBER : MUTED);
         }
+        boolean controllable = fresh && "3.3".equals(MonitorService.protocol) && !pending && !MonitorService.observationOnly;
+        boolean operation = reading.values.containsKey("124");
+        homeAction.setText(!running ? "Включить мониторинг" : charging ? "Остановить зарядку"
+                : canStart(state) ? "Запустить зарядку" : "Диагностика");
+        homeAction.setEnabled(!running || !charging && !canStart(state) || controllable && operation);
+        homeAction.setAlpha(homeAction.isEnabled() ? 1 : .5f);
+        homeAction.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33477082), round(charging ? 0xFF21324B : BLUE, 24), null));
+        homeAction.setTextColor(charging ? TXT : BG);
+        if (hasReading && !Double.isFinite(amps)) amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+        refreshHomeCurrent(hasReading ? amps : Double.NaN, set, fresh, fresh && reading.fresh(currentKey, now),
+                controllable, spec, now);
+        silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
+        toggleBtn.setVisibility(running ? View.VISIBLE : View.GONE);
+        toggleBtn.setText("Выключить мониторинг");
+        hEvent.setText(History.storageError().isEmpty() ? (MonitorService.lastEvent.isEmpty() ? "Событий пока нет" : MonitorService.lastEvent) : History.storageError());
+
+        double estimate = MonitorService.estimatePercent(this, energy);
+        boolean showEstimate = fresh && Double.isFinite(estimate);
+        sessBar.setVisibility(showEstimate ? View.VISIBLE : View.GONE);
+        sessBar.setProgress(showEstimate ? (int) Math.round(estimate) : 0);
+        sessText.setText(showEstimate ? "≈ " + Math.round(estimate) + "%  →  " + Math.round(Prefs.num(this, Prefs.TARGET_PCT)) + "%"
+                : "Задайте процент при подключении и полезную ёмкость для оценки.");
+        double hours = MonitorService.hoursToTarget(this, energy, kw);
+        long departure = MonitorService.nextDeparture(this, now);
+        String goal = showEstimate ? "Оценка по энергии станции" : "";
+        if (showEstimate && charging && Double.isFinite(hours)) {
+            goal += hours <= 0 ? " · цель достигнута по оценке" : " · до цели ≈ " + dur((long) (hours * 3600000));
+            if (departure > 0 && hours > 0) goal += "\nК выезду " + Prefs.str(this, Prefs.DEPARTURE) + ": "
+                    + (hours * 3600000 > departure - now ? "может не успеть" : "по оценке успеет при текущей мощности");
+        }
+        if (session && MonitorService.liveKwhUnknown > 0) {
+            hCost.setContentDescription("Учтённая стоимость " + hCost.getText() + ", "
+                    + f1(MonitorService.liveKwhUnknown) + " киловатт-часа без точного тарифа");
+        }
+        sessEst.setText(goal);
+        sessEst.setVisibility(goal.isEmpty() ? View.GONE : View.VISIBLE);
+        if (now - homeChartAt >= 10000) {
+            homeChartAt = now;
+            homeChart.setGaps(History.gapsSince(now - 7 * 3600000L));
+            homeChart.setBase(History.candlesSince(now - 7 * 3600000L), History.events(), now);
+        }
+    }
+
+    private void acknowledgeHaptic() {
+        CommandResult result = MonitorService.lastCommand;
+        if (result == null || !result.userInitiated || result.status != CommandResult.Status.CONFIRMED
+                || result.id.equals(hapticResultId)) return;
+        hapticResultId = result.id;
+        if (System.currentTimeMillis() - result.at > 5000) return;
+        haptics.confirmed(this);
+    }
+
+    private double rawValue(TelemetrySnapshot t, String key, double scale) {
+        return scale > 0 ? num(String.valueOf(t.values.get(key)), Double.NaN) / scale : Double.NaN;
+    }
+
+    private String metric(double n, String unit, int digits) {
+        return Double.isFinite(n) ? String.format(new Locale("ru"), "%." + digits + "f%s", n, unit) : "—";
+    }
+
+    private void primaryAction() {
+        if (isPreview()) { toast("Демонстрация: управление станцией выключено"); return; }
+        if (!MonitorService.running) { onToggle(); return; }
+        long now = System.currentTimeMillis();
+        double amps = MonitorService.telemetry.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), now);
+        boolean charging = fresh() && Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
+        if (fresh() && (charging || canStart(observedState(now)))) {
+            String label = charging ? "Остановить зарядку" : "Запустить зарядку";
+            confirm(label + "?", charging ? "Мониторинг продолжит следить за станцией." : "Станция сможет подать питание автомобилю.",
+                    () -> send(label, "124", charging ? "CloseCharging" : "OpenCharging"));
+        } else { moreSub = 1; showTab(4); }
+    }
+
+    private void editGoal() {
+        LinearLayout layout = vbox();
+        layout.setPadding(dp(20), dp(4), dp(20), dp(12));
+        int decimal = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
+        EditText capacity = goalInput(layout, "Полезная ёмкость, кВт·ч", Prefs.CAR_KWH, decimal);
+        EditText start = goalInput(layout, "Заряд при подключении, %", Prefs.START_PCT, decimal);
+        EditText target = goalInput(layout, "Цель, %", Prefs.TARGET_PCT, decimal);
+        EditText efficiency = goalInput(layout, "КПД зарядки, %", Prefs.EFF, decimal);
+        EditText departure = goalInput(layout, "Время выезда, ЧЧ:ММ (необязательно)", Prefs.DEPARTURE, InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME);
+        ScrollView scroll = new ScrollView(this); scroll.addView(layout);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Цель зарядки").setView(scroll)
+                .setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
+            double cap = goalNumber(capacity), initial = goalNumber(start), end = goalNumber(target), eff = goalNumber(efficiency);
+            String time = departure.getText().toString().trim();
+            if (!Double.isFinite(ChargeLogic.estimate(initial, 0, cap, eff)) || !Double.isFinite(end)
+                    || end <= 0 || end > 100 || !time.isEmpty() && ChargeLogic.minutes(time) < 0) {
+                toast("Проверьте ёмкость, проценты и время выезда в формате ЧЧ:ММ");
+                return;
+            }
+            Prefs.get(this).edit().putString(Prefs.CAR_KWH, String.valueOf(cap)).putString(Prefs.START_PCT, String.valueOf(initial))
+                    .putString(Prefs.TARGET_PCT, String.valueOf(end)).putString(Prefs.EFF, String.valueOf(eff))
+                    .putString(Prefs.DEPARTURE, time).putString(Prefs.CAR_CONFIRMED, "1")
+                    .putString(Prefs.CAR_SESSION, MonitorService.liveSessionId)
+                    .putLong(Prefs.CAR_ENTERED, System.currentTimeMillis()).apply();
+            dialog.dismiss();
+            if (tab == 0) refreshHome();
+        }));
+        dialog.show();
+    }
+
+    private EditText goalInput(LinearLayout layout, String label, String key, int type) {
+        TextView caption = tv(label, 13, MUTED, false);
+        layout.addView(caption, lp(-1, -2, 0, 8, 0, 2));
+        EditText input = new EditText(this);
+        input.setInputType(type);
+        input.setSingleLine(true);
+        input.setTextColor(TXT);
+        boolean confirmed = Prefs.flag(this, Prefs.CAR_CONFIRMED)
+                && MonitorService.liveSessionId.equals(Prefs.str(this, Prefs.CAR_SESSION));
+        input.setText(!confirmed && key.equals(Prefs.START_PCT) ? "" : Prefs.str(this, key));
+        layout.addView(input);
+        return input;
+    }
+
+    private double goalNumber(EditText input) {
+        return num(input.getText().toString().replace(',', '.'), Double.NaN);
     }
 
     // ------------------------------------------------------------------ CONTROL
@@ -454,7 +881,11 @@ public class MainActivity extends Activity {
         curBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
                 int[] spec = MonitorService.currentSpec();
-                if (user && spec != null) { curDirty = true; curVal.setText((spec[1] + p) + " А"); }
+                if (user && spec != null) {
+                    curDirty = true;
+                    curVal.setText((spec[1] + p) + " А");
+                    haptics.tick(MainActivity.this);
+                }
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
@@ -491,6 +922,8 @@ public class MainActivity extends Activity {
         c2.addView(runState, lp(-1, -2, 0, 6, 0, 0));
         runNote = tv("", 13, MUTED, false);
         c2.addView(runNote, lp(-1, -2, 0, 4, 0, 10));
+        scenarioStatus = tv("", 13, MUTED, false);
+        c2.addView(scenarioStatus, lp(-1, -2, 0, 0, 0, 8));
         startBtn = pill("▶  Запустить зарядку", GREEN, 0xFF04130D);
         stopBtn = pill("■  Остановить зарядку", RED, 0xFFFFFFFF);
         startBtn.setOnClickListener(new View.OnClickListener() {
@@ -502,7 +935,7 @@ public class MainActivity extends Activity {
         });
         stopBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                confirm("Остановить зарядку?", "Машина перестанет заряжаться. Мониторинг может сообщить «Charging stopped».", new Runnable() {
+                confirm("Остановить зарядку?", "Будет отправлена команда остановки. Мониторинг продолжит наблюдение.", new Runnable() {
                     @Override public void run() { send("Остановка зарядки", "124", "CloseCharging"); }
                 });
             }
@@ -582,7 +1015,9 @@ public class MainActivity extends Activity {
         field(c5, "Процент при подключении", Prefs.START_PCT, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         field(c5, "Целевой процент", Prefs.TARGET_PCT, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         field(c5, "КПД зарядки, %", Prefs.EFF, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        c5.addView(saveButton(), lp(-1, dp(46), 0, 10, 0, 0));
+        Button setupGoal = pill("Настроить и подтвердить цель", CARD2, BLUE);
+        setupGoal.setOnClickListener(v -> editGoal());
+        c5.addView(setupGoal, lp(-1, dp(46), 0, 10, 0, 0));
 
         // scenarios
         box.addView(tv("Сценарии (автоматизации)", 18, TXT, true), lp(-1, -2, 0, 4, 0, 4));
@@ -611,8 +1046,19 @@ public class MainActivity extends Activity {
     }
 
     private void refreshControl() {
-        boolean ok = MonitorService.running && MonitorService.connected && "3.3".equals(MonitorService.protocol);
-        ctlStatus.setText(!MonitorService.running ? "Мониторинг выключен: включите его на главной вкладке, чтобы управлять зарядкой."
+        boolean ok = fresh() && "3.3".equals(MonitorService.protocol) && !MonitorService.observationOnly;
+        String status = Prefs.flag(this, Prefs.MANUAL_HOLD) ? "Автозапуск приостановлен до подтверждённого ручного запуска." : "";
+        if (Prefs.flag(this, Prefs.SCHED_ON)) {
+            status += (status.isEmpty() ? "" : " ") + "Окно " + Prefs.str(this, Prefs.SCHED_START) + "–"
+                    + Prefs.str(this, Prefs.SCHED_STOP) + " · " + Tariff.zone(this);
+        }
+        if (!Prefs.flag(this, Prefs.CONTROL_VERIFIED + "_start") || !Prefs.flag(this, Prefs.CONTROL_VERIFIED + "_stop")) {
+            status += (status.isEmpty() ? "" : " ") + "Автоматический запуск и остановка становятся доступны после подтверждения соответствующей ручной команды.";
+        }
+        scenarioStatus.setText(status);
+        scenarioStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        ctlStatus.setText(MonitorService.observationOnly ? "Только наблюдение. Для управления перезапустите мониторинг обычной кнопкой."
+                : !MonitorService.running ? "Мониторинг выключен: включите его на главной вкладке, чтобы управлять зарядкой."
                 : !MonitorService.connected ? "Нет связи с зарядкой: команды недоступны."
                 : !"3.3".equals(MonitorService.protocol) ? "Управление проверено только для протокола 3.3 (сейчас " + MonitorService.protocol + ")."
                 : "✅ Связь есть. Каждая команда проверяется по ответу зарядки и записывается в журнал.");
@@ -659,15 +1105,24 @@ public class MainActivity extends Activity {
 
     private void send(String label, String dp, Object value) {
         String err = MonitorService.command(this, label, dp, value);
-        toast(err == null ? "Команда отправлена: " + label : err);
+        toast(err == null ? "Команда ожидает отправки: " + label : err);
     }
 
     // ------------------------------------------------------------------ CHART
 
     private void buildChart(FrameLayout content) {
         LinearLayout box = panel(content, 2);
+        historyTabs(box, 1);
 
-        box.addView(tv("Таймфрейм свечи", 12, MUTED, false), lp(-1, -2, 0, 0, 0, 4));
+        Button viewMode = pill("Вид: свечи", CARD2, TXT);
+        viewMode.setOnClickListener(v -> {
+            lineMode = !lineMode;
+            chartV.setLineMode(lineMode); chartA.setLineMode(lineMode);
+            viewMode.setText(lineMode ? "Вид: линия" : "Вид: свечи");
+            refreshChart(true);
+        });
+        box.addView(viewMode, lp(-1, -2, 0, 0, 0, 8));
+        box.addView(tv("Таймфрейм", 12, MUTED, false), lp(-1, -2, 0, 0, 0, 4));
         LinearLayout tfRow = hbox();
         for (int i = 0; i < TFS.length; i++) {
             final long tf = TFS[i];
@@ -716,11 +1171,22 @@ public class MainActivity extends Activity {
         chartA = new CandleChart(this, false);
         c2.addView(chartA, new LinearLayout.LayoutParams(-1, dp(170)));
 
+        LinearLayout c3 = card(box);
+        c3.addView(tv("Мощность станции, кВт", 14, TXT, true));
+        chartPower = new CandleChart(this, CandleChart.Metric.POWER);
+        chartPower.setInteractive(false); chartPower.setLineMode(true);
+        c3.addView(chartPower, lp(-1, dp(142), 0, 8, 0, 0));
+        LinearLayout c4 = card(box);
+        c4.addView(tv("Температура станции, °C", 14, TXT, true));
+        chartTemp = new CandleChart(this, CandleChart.Metric.TEMPERATURE);
+        chartTemp.setInteractive(false); chartTemp.setLineMode(true);
+        c4.addView(chartTemp, lp(-1, dp(142), 0, 8, 0, 0));
+
         // both charts share one time window; scrolling or zooming by hand leaves the preset period
         chartV.setPeer(chartA);
         chartA.setPeer(chartV);
         Runnable manual = new Runnable() {
-            @Override public void run() { rangeSel = -1; styleChartChips(); }
+            @Override public void run() { rangeSel = -1; styleChartChips(); updateExtraChartWindow(); }
         };
         chartV.setOnWindowChanged(manual);
         chartA.setOnWindowChanged(manual);
@@ -745,6 +1211,12 @@ public class MainActivity extends Activity {
         tfMs = tf;
         chartV.setTimeframe(tf);
         chartA.setTimeframe(tf);
+        chartPower.setTimeframe(tf); chartTemp.setTimeframe(tf);
+    }
+
+    private void updateExtraChartWindow() {
+        chartPower.applyWindow(chartV.from(), chartV.to(), chartV.isFollowing());
+        chartTemp.applyWindow(chartV.from(), chartV.to(), chartV.isFollowing());
     }
 
     /** Smallest timeframe that keeps about 200 candles or fewer in the window. */
@@ -824,8 +1296,13 @@ public class MainActivity extends Activity {
         long keep = History.keepFor(this);
         List<History.Candle> base = History.candlesSince(now - keep);
         List<History.Event> ev = History.events();
+        List<JSONObject> gaps = History.gapsSince(now - keep);
+        chartV.setGaps(gaps); chartA.setGaps(gaps);
         chartV.setBase(base, ev, now);
         chartA.setBase(base, ev, now);
+        chartPower.setBase(base, ev, now); chartTemp.setBase(base, ev, now);
+        chartPower.setGaps(gaps); chartTemp.setGaps(gaps);
+        updateExtraChartWindow();
         styleChartChips();
         History.Candle last = null;
         for (History.Candle k : base) last = k;
@@ -836,13 +1313,14 @@ public class MainActivity extends Activity {
         long oldest = History.oldestCandle();
         chartInfo.setText("Свеча: " + CandleChart.tfLabel(tfMs) + "  ·  в окне " + dur(chartV.span())
                 + (oldest > 0 ? "  ·  история с " + new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(new Date(oldest)) : "")
-                + "  ·  хранится " + (int) Prefs.num(this, Prefs.HISTORY_DAYS) + " дн.");
+                + "  ·  окно просмотра " + (int) Prefs.num(this, Prefs.HISTORY_DAYS) + " дн.");
     }
 
     // ------------------------------------------------------------------ STATISTICS / WALLET
 
     private void buildStats(FrameLayout content) {
         LinearLayout box = panel(content, 3);
+        historyTabs(box, 0);
 
         LinearLayout pr = hbox();
         String[] names = {"Неделя", "Месяц", "Год", "Всё"};
@@ -934,6 +1412,7 @@ public class MainActivity extends Activity {
 
     private void refreshStats() {
         long now = System.currentTimeMillis();
+        statsAt = now;
         String cur = Prefs.str(this, Prefs.CURRENCY);
         Locale ru = new Locale("ru");
 
@@ -982,70 +1461,61 @@ public class MainActivity extends Activity {
         // sessions of the period, newest first
         List<History.Session> all = History.sessions();
         stShown = new ArrayList<>();
-        double kwh = 0, kN = 0, kD = 0, cN = 0, cD = 0, saving = 0;
+        double kwh = 0, kN = 0, kD = 0, unknown = 0, total = 0;
+        int incomplete = 0, interrupted = 0;
         for (History.Session s : all) {
             if (s.t0 < from || s.t0 >= to) continue;
             stShown.add(s);
-            double pd = s.pDay > 0 ? s.pDay : Tariff.dayPrice(this), pn = s.pNight > 0 ? s.pNight : Tariff.nightPrice(this);
             kwh += s.kwh; kN += s.kwhNight; kD += s.kwhDay;
-            cN += s.kwhNight * pn; cD += s.kwhDay * pd;
-            saving += s.kwhNight * (pd - pn);
+            unknown += s.kwhUnknown; total += Tariff.cost(this, s);
+            if (!s.startKnown || !s.endKnown || s.gapMs > 0) incomplete++;
+            interrupted += s.interruptions;
+            if (s.interruptions == 0 && (s.reason.contains("прерван") || s.reason.contains("неизвестно"))) interrupted++;
         }
         Collections.reverse(stShown);
-        double total = cN + cD;
-        stWallet.setText(f2(total) + " " + cur);
-        stWalletSub.setText(f1(kwh) + " кВт·ч  ·  " + stShown.size() + " сесс." + (kwh > 0 ? "  ·  в среднем " + f2(total / kwh) + " " + cur + "/кВт·ч" : "")
-                + (stShown.size() > 0 ? "  ·  " + f2(total / stShown.size()) + " " + cur + " за сессию" : ""));
-        if (Tariff.twoZone(this)) {
-            stSplit.setText("🌙 Ночь " + f1(kN) + " кВт·ч · " + f2(cN) + " " + cur + (kwh > 0 ? "  (" + Math.round(kN / kwh * 100) + " %)" : "")
-                    + "\n☀ День " + f1(kD) + " кВт·ч · " + f2(cD) + " " + cur
-                    + "\n💡 Ночной тариф сэкономил " + f2(saving) + " " + cur);
-        } else {
-            stSplit.setText("Один тариф: " + f2(Tariff.dayPrice(this)) + " " + cur + "/кВт·ч. Двухзонный тариф включается в Настройках.");
-        }
+        stWallet.setText((unknown > 0 ? "от " : "") + f2(total) + " " + cur);
+        stWalletSub.setText(f1(kwh) + " кВт·ч  ·  " + stShown.size() + " сесс."
+                + (incomplete > 0 ? " · с неполными данными: " + incomplete : ""));
+        stSplit.setText("Ночь " + f1(kN) + " кВт·ч   ·   День " + f1(kD) + " кВт·ч"
+                + (unknown > 0 ? "\nБез точного тарифа: " + f1(unknown) + " кВт·ч" : "")
+                + (interrupted > 0 ? "\nПрерывания или неизвестное окончание: " + interrupted : ""));
 
-        // bars: per day for week / month, per month for year / all
-        int n; String[] lab; double[] vals;
-        if (stMode == 0 || stMode == 1) {
-            n = (int) Math.max(1, Math.round((Math.min(to, now + 86400000L) - from) / 86400000.0));
-            if (stMode == 1) n = (int) Math.round((to - from) / 86400000.0);
-            vals = new double[n]; lab = new String[n];
-            SimpleDateFormat df = new SimpleDateFormat("dd", ru);
-            for (int i = 0; i < n; i++) lab[i] = df.format(new Date(from + i * 86400000L + 3600000L));
-            for (History.Session s : stShown) {
-                int i = (int) ((s.t0 - from) / 86400000L);
-                if (i >= 0 && i < n) vals[i] += stMoney ? Tariff.cost(this, s) : s.kwh;
-            }
-            barsTitle.setText((stMoney ? "Деньги по дням, " + cur : "Энергия по дням, кВт·ч"));
-        } else {
-            long a = from;
-            if (stMode == 3) {
-                cal.setTimeInMillis(now);
-                cal.set(Calendar.DAY_OF_MONTH, 1);
-                cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0);
-                cal.add(Calendar.MONTH, -11);
-                a = cal.getTimeInMillis();
-            }
-            n = 12;
-            vals = new double[n]; lab = new String[n];
-            cal.setTimeInMillis(a);
-            long[] starts = new long[n + 1];
-            SimpleDateFormat mf = new SimpleDateFormat("MM", ru);
-            for (int i = 0; i < n; i++) {
-                starts[i] = cal.getTimeInMillis();
-                lab[i] = mf.format(new Date(starts[i] + 86400000L));
-                cal.add(Calendar.MONTH, 1);
-            }
-            starts[n] = cal.getTimeInMillis();
-            for (History.Session s : all) {
-                for (int i = 0; i < n; i++) {
-                    if (s.t0 >= starts[i] && s.t0 < starts[i + 1]) { vals[i] += stMoney ? Tariff.cost(this, s) : s.kwh; break; }
-                }
-            }
-            barsTitle.setText((stMoney ? "Деньги по месяцам, " + cur : "Энергия по месяцам, кВт·ч")
-                    + (stMode == 3 ? " (последние 12)" : ""));
+        // New sessions attribute observed increments to their local date, even across midnight.
+        // Imported rows have no per-day observations and remain estimated by their session start.
+        java.time.ZoneId zone = Tariff.zone(this);
+        java.time.LocalDate firstDay = java.time.Instant.ofEpochMilli(stMode == 3 ? now : from).atZone(zone).toLocalDate();
+        boolean monthly = stMode >= 2;
+        if (stMode == 3) firstDay = firstDay.withDayOfMonth(1).minusMonths(11);
+        int slots = stMode == 0 ? 7 : stMode == 1 ? firstDay.lengthOfMonth() : 12;
+        String[] labels = new String[slots];
+        double[] values = new double[slots];
+        for (int i = 0; i < slots; i++) {
+            java.time.LocalDate date = monthly ? firstDay.plusMonths(i) : firstDay.plusDays(i);
+            labels[i] = monthly ? String.format(Locale.US, "%02d", date.getMonthValue()) : String.valueOf(date.getDayOfMonth());
         }
-        bars.set(vals, lab, stMoney ? BLUE : YELLOW, stMoney ? cur : "кВт·ч");
+        boolean legacyAllocations = false;
+        for (History.Session session : all) {
+            if (session.daily.length() == 0) {
+                if (!Double.isNaN(session.costKnown)) continue;
+                java.time.LocalDate date = java.time.Instant.ofEpochMilli(session.t0).atZone(zone).toLocalDate();
+                int index = dateIndex(firstDay, date, monthly);
+                if (index >= 0 && index < slots) {
+                    values[index] += stMoney ? Tariff.cost(this, session) : session.kwh;
+                    legacyAllocations = true;
+                }
+                continue;
+            }
+            Iterator<String> dates = session.daily.keys();
+            while (dates.hasNext()) {
+                String key = dates.next();
+                int index = dateIndex(firstDay, java.time.LocalDate.parse(key), monthly);
+                JSONObject bucket = session.daily.optJSONObject(key);
+                if (index >= 0 && index < slots && bucket != null) values[index] += bucket.optDouble(stMoney ? "cost" : "kwh", 0);
+            }
+        }
+        barsTitle.setText((stMoney ? "Учтённые расходы" : "Наблюдаемая энергия") + (monthly ? " по месяцам" : " по дням")
+                + (legacyAllocations ? " · старые записи по дате начала" : ""));
+        bars.set(values, labels, stMoney ? BLUE : GREEN, stMoney ? cur : "кВт·ч");
 
         // grid quality (candles are kept for the retention period only)
         List<History.Candle> cs = History.candlesSince(now - History.keepFor(this));
@@ -1068,7 +1538,7 @@ public class MainActivity extends Activity {
         int count = 0;
         for (History.Event e : ev) {
             if (e.title.contains("не отвечает")) { start = e.t; }
-            else if (e.title.contains("Связь с зарядкой восстановлена") && start > 0) {
+            else if ((e.title.contains("Связь с зарядкой восстановлена") || e.title.contains("Связь со станцией восстановлена")) && start > 0) {
                 long dd = e.t - start;
                 count++; totalOut += dd; longest = Math.max(longest, dd);
                 start = 0;
@@ -1076,9 +1546,9 @@ public class MainActivity extends Activity {
         }
         boolean ongoing = start > 0 && MonitorService.running && !MonitorService.connected;
         if (ongoing) { count++; totalOut += now - start; longest = Math.max(longest, now - start); }
-        stOutage.setText(count == 0 ? "Пропаданий связи не было." : "Случаев: " + count + "   ·   всего " + dur(totalOut) + "   ·   самое долгое " + dur(longest)
+        stOutage.setText(count == 0 ? "В сохранённых событиях пропаданий связи нет." : "Случаев: " + count + "   ·   всего " + dur(totalOut) + "   ·   самое долгое " + dur(longest)
                 + (ongoing ? "\nСейчас связи нет (с " + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(start)) + ")." : "")
-                + "\nПропадание связи — это отключение света, зарядки или раздачи Wi-Fi.");
+                + "\nПричина потери связи неизвестна: возможны питание станции или Wi-Fi.");
 
         // session list
         sessionList.removeAllViews();
@@ -1094,7 +1564,7 @@ public class MainActivity extends Activity {
             row.setPadding(dp(14), dp(10), dp(14), dp(10));
             LinearLayout top = hbox();
             top.addView(tv(f.format(new Date(s.t0)) + "  ·  " + dur(s.t1 - s.t0), 14, TXT, true), new LinearLayout.LayoutParams(0, -2, 1f));
-            top.addView(tv(f2(Tariff.cost(this, s)) + " " + cur, 14, s.reason.equals("прервана") ? RED : GREEN, true));
+            top.addView(tv((s.kwhUnknown > 0 ? "от " : "") + f2(Tariff.cost(this, s)) + " " + cur, 14, s.reason.equals("прервана") ? RED : GREEN, true));
             row.addView(top);
             row.addView(tv(f2(s.kwh) + " кВт·ч  (🌙 " + f1(s.kwhNight) + " · ☀ " + f1(s.kwhDay) + ")  ·  ср. " + f1(s.avgA) + " А  ·  "
                     + (int) s.minV + "–" + (int) s.maxV + " В", 12, MUTED, false));
@@ -1106,6 +1576,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int dateIndex(java.time.LocalDate first, java.time.LocalDate date, boolean monthly) {
+        if (monthly) return (int) java.time.temporal.ChronoUnit.MONTHS.between(first.withDayOfMonth(1), date.withDayOfMonth(1));
+        return (int) java.time.temporal.ChronoUnit.DAYS.between(first, date);
+    }
+
     private void showSession(History.Session s) {
         String cur = Prefs.str(this, Prefs.CURRENCY);
         SimpleDateFormat full = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault());
@@ -1114,18 +1589,30 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append("КОГДА\n");
         sb.append("  Подключено:      ").append(s.plugAt > 0 ? full.format(new Date(s.plugAt)) : "неизвестно (до запуска мониторинга)").append('\n');
-        sb.append("  Зарядка началась: ").append(full.format(new Date(s.t0))).append('\n');
-        sb.append("  Закончилась:     ").append(full.format(new Date(s.t1))).append('\n');
+        sb.append("  Зарядка началась: ").append(s.startKnown ? "" : "≈ ").append(full.format(new Date(s.t0))).append('\n');
+        sb.append("  Закончилась:     ").append(s.endKnown ? full.format(new Date(s.t1)) : "точное время неизвестно").append('\n');
         sb.append("  Длительность:    ").append(dur(s.t1 - s.t0)).append('\n');
         if (s.plugAt > 0 && s.t0 > s.plugAt) sb.append("  Ожидание старта: ").append(dur(s.t0 - s.plugAt)).append('\n');
         sb.append("\nОТКУДА НАЧАЛАСЬ\n  ").append(s.source.isEmpty() ? "не определено" : s.source).append('\n');
         sb.append("ЧЕМ ЗАКОНЧИЛАСЬ\n  ").append(s.reason).append('\n');
         sb.append("\nЭНЕРГИЯ И ДЕНЬГИ\n");
         sb.append("  Всего:  ").append(f2(s.kwh)).append(" кВт·ч\n");
-        sb.append("  Ночь:   ").append(f2(s.kwhNight)).append(" кВт·ч × ").append(f2(pn)).append(" = ").append(f2(s.kwhNight * pn)).append(' ').append(cur).append('\n');
-        sb.append("  День:   ").append(f2(s.kwhDay)).append(" кВт·ч × ").append(f2(pd)).append(" = ").append(f2(s.kwhDay * pd)).append(' ').append(cur).append('\n');
-        sb.append("  ИТОГО:  ").append(f2(s.kwhNight * pn + s.kwhDay * pd)).append(' ').append(cur).append('\n');
-        sb.append("  Ночной тариф сэкономил ").append(f2(s.kwhNight * (pd - pn))).append(' ').append(cur).append('\n');
+        sb.append("  Ночь: ").append(f2(s.kwhNight)).append(" кВт·ч · день: ").append(f2(s.kwhDay)).append(" кВт·ч\n");
+        sb.append("  Учтённая стоимость: ").append(f2(Tariff.cost(this, s))).append(' ').append(cur).append('\n');
+        if (s.kwhUnknown > 0) sb.append("  Без точного тарифа: ").append(f2(s.kwhUnknown)).append(" кВт·ч\n");
+        if (s.observedFrom > 0) sb.append("  Наблюдение: ").append(full.format(new Date(s.observedFrom)))
+                .append(" — ").append(full.format(new Date(s.observedTo))).append('\n');
+        if (s.interruptions > 0) sb.append("  Прерывания: ").append(s.interruptions).append('\n');
+        if (s.gapMs > 0) sb.append("  Пробелы: ").append(dur(s.gapMs)).append('\n');
+        if (!s.coverageNote.isEmpty()) sb.append("  ").append(s.coverageNote).append('\n');
+        List<History.Event> timeline = History.events();
+        int entries = 0;
+        for (History.Event event : timeline) {
+            if (event.t < s.t0 || event.t > s.t1 + 5000) continue;
+            if (entries++ == 0) sb.append("\nСОБЫТИЯ СЕССИИ\n");
+            if (entries > 20) { sb.append("  Остальные события — на графике\n"); break; }
+            sb.append("  ").append(full.format(new Date(event.t))).append("  ").append(event.title).append('\n');
+        }
         sb.append("\nТОК И МОЩНОСТЬ\n");
         sb.append("  Ток: средний ").append(f1(s.avgA)).append(" А, максимум ").append(f1(s.maxA)).append(" А");
         if (s.setA > 0) sb.append(", задано ").append(s.setA).append(" А");
@@ -1140,7 +1627,53 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(t);
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK).setTitle("Сессия " + new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(new Date(s.t0)))
-                .setView(sv).setPositiveButton("Закрыть", null).show();
+                .setView(sv).setNeutralButton("Сравнить", (d, which) -> chooseComparison(s))
+                .setNegativeButton("На график", (d, which) -> focusChart(s.t0, Math.max(s.t0 + 60000L, s.t1)))
+                .setPositiveButton("Закрыть", null).show();
+    }
+
+    private void focusChart(long from, long to) {
+        showTab(2);
+        rangeSel = -1;
+        long pad = Math.max(120000L, (to - from) / 12);
+        applyTf(autoTf(to - from + 2 * pad));
+        chartV.showWindow(from - pad, to + pad);
+        refreshChart(true);
+    }
+
+    private void chooseComparison(History.Session first) {
+        ArrayList<History.Session> choices = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        SimpleDateFormat date = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault());
+        List<History.Session> all = History.sessions();
+        for (int i = all.size() - 1; i >= 0 && choices.size() < 30; i--) {
+            History.Session other = all.get(i);
+            if (first.id.equals(other.id) && first.t0 == other.t0) continue;
+            choices.add(other); labels.add(date.format(new Date(other.t0)) + " · " + f1(other.kwh) + " кВт·ч");
+        }
+        if (choices.isEmpty()) { toast("Нужна ещё одна сессия"); return; }
+        new AlertDialog.Builder(this).setTitle("Сравнить с сессией")
+                .setItems(labels.toArray(new String[0]), (d, which) -> showComparison(first, choices.get(which))).show();
+    }
+
+    private void showComparison(History.Session first, History.Session second) {
+        LinearLayout content = vbox();
+        content.setPadding(dp(16), dp(8), dp(16), dp(8));
+        long span = Math.max(60000L, Math.max(first.t1 - first.t0, second.t1 - second.t0));
+        for (History.Session session : new History.Session[]{first, second}) {
+            String date = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(new Date(session.t0));
+            content.addView(tv(date + " · " + f1(session.kwh) + " кВт·ч · " + dur(session.t1 - session.t0), 14, TXT, true));
+            CandleChart chart = new CandleChart(this, false);
+            chart.setInteractive(false); chart.setLineMode(true); chart.setRelativeTime(session.t0);
+            List<History.Candle> readings = History.candlesSince(session.t0 - Math.floorMod(session.t0, History.BUCKET));
+            readings.removeIf(k -> k.t > session.t1);
+            chart.setBase(readings, new ArrayList<History.Event>(), session.t1);
+            chart.setGaps(History.gapsSince(session.t0));
+            chart.showWindow(session.t0, session.t0 + span);
+            content.addView(chart, lp(-1, dp(125), 0, 6, 0, 12));
+        }
+        content.addView(tv("Ток, А · одна шкала времени от начала каждой сессии", 12, MUTED, false));
+        new AlertDialog.Builder(this).setTitle("Сравнение сессий").setView(content).setPositiveButton("Закрыть", null).show();
     }
 
     /** Writes the sessions of the shown period to Downloads as a spreadsheet-friendly CSV (semicolons, decimal comma, UTF-8 BOM). */
@@ -1150,15 +1683,16 @@ public class MainActivity extends Activity {
         String cur = Prefs.str(this, Prefs.CURRENCY);
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
         StringBuilder sb = new StringBuilder("﻿");
-        sb.append("Подключено;Старт;Конец;Минут;кВт·ч;кВт·ч ночь;кВт·ч день;Цена ночь;Цена день;Сумма ").append(cur)
-                .append(";Ток средний;Ток макс;Напряжение мин;Напряжение макс;Откуда;Чем закончилась\n");
+        sb.append("Подключено;Старт;Конец;Минут;кВт·ч;кВт·ч ночь;кВт·ч день;Цена ночь;Цена день;Учтённая сумма ").append(cur)
+                .append(";кВт·ч без тарифа;Начало наблюдалось;Конец наблюдался;Пробелы сек;Ток средний;Ток макс;Напряжение мин;Напряжение макс;Откуда;Чем закончилась\n");
         for (int i = stShown.size() - 1; i >= 0; i--) {
             History.Session s = stShown.get(i);
             double pd = s.pDay > 0 ? s.pDay : Tariff.dayPrice(this), pn = s.pNight > 0 ? s.pNight : Tariff.nightPrice(this);
             sb.append(s.plugAt > 0 ? f.format(new Date(s.plugAt)) : "").append(';').append(f.format(new Date(s.t0))).append(';')
                     .append(f.format(new Date(s.t1))).append(';').append((s.t1 - s.t0) / 60000).append(';')
                     .append(csvNum(s.kwh)).append(';').append(csvNum(s.kwhNight)).append(';').append(csvNum(s.kwhDay)).append(';')
-                    .append(csvNum(pn)).append(';').append(csvNum(pd)).append(';').append(csvNum(s.kwhNight * pn + s.kwhDay * pd)).append(';')
+                    .append(csvNum(pn)).append(';').append(csvNum(pd)).append(';').append(csvNum(Tariff.cost(this, s))).append(';')
+                    .append(csvNum(s.kwhUnknown)).append(';').append(s.startKnown).append(';').append(s.endKnown).append(';').append(s.gapMs / 1000).append(';')
                     .append(csvNum(s.avgA)).append(';').append(csvNum(s.maxA)).append(';').append(csvNum(s.minV)).append(';').append(csvNum(s.maxV)).append(';')
                     .append(s.source.replace(';', ',')).append(';').append(s.reason).append('\n');
         }
@@ -1190,7 +1724,7 @@ public class MainActivity extends Activity {
             final int idx = i;
             TextView t = tv(names[i], 14, MUTED, true);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(8), dp(10), dp(8), dp(10));
+            t.setPadding(dp(8), dp(14), dp(8), dp(14));
             t.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { showMore(idx); }
             });
@@ -1220,6 +1754,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildEvents(LinearLayout box) {
+        historyTabs(box, 2);
         box.addView(tv("Журнал событий", 18, TXT, true), lp(-1, -2, 0, 0, 0, 4));
         box.addView(tv("Коснитесь события, чтобы увидеть данные зарядки в тот момент и вероятную причину.", 12, MUTED, false), lp(-1, -2, 0, 0, 0, 12));
         eventList = vbox();
@@ -1264,6 +1799,8 @@ public class MainActivity extends Activity {
         if (!e.text.isEmpty()) sb.append(e.text).append('\n');
 
         JSONObject snap = parse(e.snap);
+        JSONObject incident = snap.optJSONObject("_incident");
+        snap.remove("_incident");
         double minV = Double.NaN;
         StringBuilder volts = new StringBuilder();
         try {
@@ -1279,22 +1816,26 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) { }
 
-        sb.append("\nВЕРОЯТНАЯ ПРИЧИНА (по данным зарядки)\n").append(explain(e, snap, minV)).append('\n');
-        sb.append("\nДАННЫЕ ЗАРЯДКИ В ЭТОТ МОМЕНТ\n").append(dpLines(snap));
+        if (incident != null) {
+            appendIncident(sb, incident, full);
+        } else {
+            sb.append("\nВЕРОЯТНАЯ ПРИЧИНА (по данным зарядки)\n").append(explain(e, snap, minV)).append('\n');
+            sb.append("\nДАННЫЕ ЗАРЯДКИ В ЭТОТ МОМЕНТ\n").append(dpLines(snap));
+        }
         if (volts.length() > 0) sb.append("\nНапряжение перед событием, В:\n  ").append(volts).append('\n');
 
         List<History.Change> ch = History.changes();
         StringBuilder cs = new StringBuilder();
         SimpleDateFormat tf = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
         for (History.Change c : ch) {
-            if (c.t >= e.t - 120000 && c.t <= e.t + 15000) {
+            if (c.t >= e.t - 120000 && c.t <= e.t) {
                 cs.append("  ").append(tf.format(new Date(c.t))).append("  ").append(dpName(c.dp)).append(": ")
                         .append(c.from).append(" → ").append(c.to).append('\n');
             }
         }
-        sb.append("\nЧТО МЕНЯЛОСЬ ЗА 2 МИНУТЫ ДО СОБЫТИЯ\n").append(cs.length() == 0 ? "  Ничего: состояние, режимы и неисправности не менялись.\n" : cs.toString());
-        sb.append("\nЗарядка передаёт только своё состояние, коды неисправностей и измерения сети. ")
-                .append("Данных самой машины (BMS) в этих сообщениях нет; о стороне машины можно судить по состоянию и ошибке CP.");
+        sb.append("\nЧТО МЕНЯЛОСЬ ЗА 2 МИНУТЫ ДО СОБЫТИЯ\n").append(cs.length() == 0 ? "  Изменения в журнале не зафиксированы.\n" : cs.toString());
+        sb.append("\nИсточник: ответы станции Tuya. Статус подключения и ошибка CP помогают судить о взаимодействии с машиной. ")
+                .append("Сырые сигналы CP и коды BMS автомобиля в этих ответах отсутствуют.");
 
         TextView t = tv(sb.toString(), 12, TXT, false);
         t.setTypeface(Typeface.MONOSPACE);
@@ -1302,7 +1843,34 @@ public class MainActivity extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(t);
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK).setTitle(e.title).setView(s)
+                .setNeutralButton("На график", (dialog, which) -> focusChart(e.t - 10 * 60000L, e.t + 10 * 60000L))
                 .setPositiveButton("Закрыть", null).show();
+    }
+
+    private void appendIncident(StringBuilder out, JSONObject incident, SimpleDateFormat timeFormat) {
+        out.append("\nПОСЛЕДОВАТЕЛЬНОСТЬ\n");
+        appendIncidentSample(out, "При зарядке", incident.optJSONObject("priorFlow"), timeFormat);
+        appendIncidentSample(out, "Первый низкий замер", incident.optJSONObject("firstLow"), timeFormat);
+        appendIncidentSample(out, "Повторный низкий замер", incident.optJSONObject("repeatedLow"), timeFormat);
+        long lastReply = incident.optLong("lastReplyAt");
+        if (lastReply > 0) out.append("Последний ответ станции: ").append(timeFormat.format(new Date(lastReply))).append('\n');
+        if (!"low_online".equals(incident.optString("type"))) out.append("Ток после потери связи неизвестен.\n");
+        JSONObject first = incident.optJSONObject("firstLow");
+        if (first != null) out.append("\nDP ПЕРВОГО НИЗКОГО ЗАМЕРА\n").append(dpLines(first.optJSONObject("frame")));
+        out.append("\nDP ПОСЛЕДНЕГО ОТВЕТА СТАНЦИИ\n").append(dpLines(incident.optJSONObject("lastFrame")));
+    }
+
+    private void appendIncidentSample(StringBuilder out, String label, JSONObject sample, SimpleDateFormat timeFormat) {
+        if (sample == null) return;
+        out.append(label).append(" · ").append(timeFormat.format(new Date(sample.optLong("at"))))
+                .append('\n').append("  ").append(metric(sample.optDouble("amps"), " А", 1));
+        if (sample.has("volts")) out.append(" · ").append(metric(sample.optDouble("volts"), " В", 1));
+        if (sample.has("state")) out.append(" · ").append(sample.optString("state"));
+        if (sample.has("fault")) {
+            int fault = sample.optInt("fault");
+            out.append(" · ").append(fault == 0 ? "станция не сообщила о неисправности" : MonitorService.faultNames(fault));
+        }
+        out.append('\n');
     }
 
     private String explain(History.Event e, JSONObject snap, double minV) {
@@ -1311,13 +1879,13 @@ public class MainActivity extends Activity {
         String op = str(snap, "124");
         StringBuilder r = new StringBuilder();
         if (e.title.contains("не отвечает")) {
-            r.append("  Зарядка перестала отвечать по Wi-Fi: пропало питание зарядки,\n  выключилась раздача на телефоне или пропала связь.\n");
+            r.append("  Станция перестала отвечать по Wi-Fi. Причина не установлена.\n");
             if (!Double.isNaN(minV) && minV < 190) r.append("  За минуту до этого напряжение просело до ").append(f1(minV)).append(" В — похоже на сбой сети.\n");
-            else if (!Double.isNaN(minV)) r.append("  Напряжение перед пропажей было нормальным (мин. ").append(f1(minV)).append(" В): скорее раздача Wi-Fi или питание зарядки.\n");
-        } else if (e.title.contains("Ток пропал")) {
+            else if (!Double.isNaN(minV)) r.append("  Напряжение перед пропажей было нормальным (мин. ").append(f1(minV)).append(" В). Это не позволяет отличить сбой питания от потери Wi-Fi.\n");
+        } else if (e.title.contains("Ток пропал") || e.title.contains("Зарядка прервалась")) {
             if (fault != 0) r.append("  Зарядка сообщает неисправность: ").append(MonitorService.faultNames(fault)).append(".\n");
-            if (!Double.isNaN(minV) && minV < 190) r.append("  Перед остановкой напряжение просело до ").append(f1(minV)).append(" В — защита по низкому напряжению.\n");
-            if ("connect".equals(state) || "wait_charing".equals(state)) r.append("  Зарядка вернулась в состояние «").append(stateText(state)).append("»: сессию остановила зарядка или машина (ограничение, таймер, штатная пауза).\n");
+            if (!Double.isNaN(minV) && minV < 190) r.append("  Перед остановкой напряжение просело до ").append(f1(minV)).append(" В. Это возможная причина, если станция включила защиту.\n");
+            if ("connect".equals(state) || "wait_charing".equals(state)) r.append("  Зарядка вернулась в состояние «").append(stateText(state)).append("»: по одному этому статусу причину определить нельзя.\n");
             if ("error".equals(state)) r.append("  Зарядка в состоянии ошибки.\n");
             if ("no_connet".equals(state)) r.append("  Коннектор отошёл или машина отключила связь (состояние «не подключено»).\n");
             if (r.length() == 0) r.append("  Явной причины нет: ток упал, а неисправностей и ошибок зарядка не показала. Проверьте разъём и настройки машины.\n");
@@ -1456,6 +2024,7 @@ public class MainActivity extends Activity {
         c4.addView(tv("Украина, двухзонный счётчик для населения: день 07:00–23:00 — 4,32 грн/кВт·ч, ночь 23:00–07:00 — 2,16 грн/кВт·ч (половина). "
                 + "Ночной тариф работает только с двухзонным счётчиком. Цены можно изменить, старые сессии хранят цену, действовавшую на момент зарядки.", 12, MUTED, false));
         flagSwitch(c4, "Двухзонный тариф (день / ночь)", Prefs.NIGHT_ON);
+        field(c4, "Часовой пояс тарифа и расписания", Prefs.ZONE, InputType.TYPE_CLASS_TEXT);
         field(c4, "Цена днём, за кВт·ч", Prefs.TARIFF, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         field(c4, "Цена ночью, за кВт·ч", Prefs.TARIFF_NIGHT, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         field(c4, "Ночь начинается (ЧЧ:ММ)", Prefs.NIGHT_START, InputType.TYPE_CLASS_DATETIME);
@@ -1476,9 +2045,23 @@ public class MainActivity extends Activity {
 
         LinearLayout c4b = card(box);
         c4b.addView(tv("Хранение истории", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
-        c4b.addView(tv("Свечи графика, события и журнал изменений старше этого срока удаляются автоматически. "
-                + "Сессии и деньги (кошелёк) хранятся дольше, около двух лет.", 12, MUTED, false));
-        field(c4b, "Хранить историю графика, дней", Prefs.HISTORY_DAYS, InputType.TYPE_CLASS_NUMBER);
+        c4b.addView(tv("Архив сохраняется без ограничения срока. Настройка определяет глубину просмотра "
+                + "графиков и событий. Резервная копия включает полный архив.", 12, MUTED, false));
+        field(c4b, "Показывать графики и события, дней", Prefs.HISTORY_DAYS, InputType.TYPE_CLASS_NUMBER);
+        Button backup = pill("Резервная копия истории", CARD2, TXT);
+        backup.setOnClickListener(v -> {
+            Intent pick = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "chargewatch-history.zip");
+            startActivityForResult(pick, REQ_EXPORT_BACKUP);
+        });
+        c4b.addView(backup, lp(-1, -2, 0, 10, 0, 0));
+        Button observe = pill("Включить только наблюдение", CARD2, TXT);
+        observe.setOnClickListener(v -> {
+            if (isPreview()) { toast("Демонстрационная версия"); return; }
+            if (MonitorService.running) { toast("Сначала выключите мониторинг"); return; }
+            startMonitoring(true);
+        });
+        c4b.addView(observe, lp(-1, -2, 0, 8, 0, 0));
 
         LinearLayout c5 = card(box);
         c5.addView(tv("Telegram (бесплатные тревоги на другой телефон)", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
@@ -1516,7 +2099,7 @@ public class MainActivity extends Activity {
         Button clear = pill("Очистить историю графика, сессий и событий", CARD2, RED);
         clear.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                confirm("Очистить историю?", "Свечи напряжения и тока, сессии, журнал событий и изменений будут удалены.", new Runnable() {
+                confirm("Очистить историю?", "Из архива приложения будут удалены подробные показания, графики, завершённые сессии, события, изменения и пробелы наблюдения.", new Runnable() {
                     @Override public void run() { History.clearAll(); shownEvents = -1; }
                 });
             }
@@ -1529,25 +2112,39 @@ public class MainActivity extends Activity {
         Button b = pill("Сохранить", YELLOW, 0xFF111111);
         b.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                save();
-                toast("Сохранено. Мониторинг подхватит настройки после перезапуска.");
+                if (save()) toast("Сохранено. Для изменения подключения перезапустите мониторинг.");
             }
         });
         return b;
     }
 
-    private void save() {
-        SharedPreferences.Editor e = Prefs.get(this).edit();
-        for (Map.Entry<String, EditText> en : fields.entrySet()) {
-            String v = en.getValue().getText().toString();
-            e.putString(en.getKey(), en.getKey().equals(Prefs.KEY) || en.getKey().equals(Prefs.TG_TOKEN) ? v : v.trim());
+    private boolean save() {
+        SharedPreferences.Editor edit = Prefs.get(this).edit();
+        for (Map.Entry<String, EditText> entry : fields.entrySet()) {
+            String key = entry.getKey(), value = entry.getValue().getText().toString();
+            if (!key.equals(Prefs.KEY) && !key.equals(Prefs.TG_TOKEN)) value = value.trim();
+            if (key.equals(Prefs.MAX_AMPS) && !value.isEmpty()) {
+                double limit = num(value.replace(',', '.'), Double.NaN);
+                if (!Double.isFinite(limit) || limit < 1 || limit > 80 || limit != Math.floor(limit)) {
+                    toast("Предел линии должен быть целым числом от 1 до 80 А"); return false;
+                }
+            } else if (key.equals(Prefs.ZONE)) {
+                try { java.time.ZoneId.of(value); } catch (java.time.DateTimeException e) {
+                    if (!"Europe/Kyiv".equals(value)) { toast("Укажите часовой пояс, например Europe/Kyiv"); return false; }
+                }
+            } else if ((key.equals(Prefs.SCHED_START) || key.equals(Prefs.SCHED_STOP)
+                    || key.equals(Prefs.NIGHT_START) || key.equals(Prefs.NIGHT_END)) && ChargeLogic.minutes(value) < 0) {
+                toast("Время нужно указать в формате ЧЧ:ММ"); return false;
+            }
+            edit.putString(key, value);
         }
-        e.apply();
+        edit.apply();
+        return true;
     }
 
     /** Lets settings be provisioned over adb: am start -n com.chargewatch/.MainActivity --es ip ... --es key_b64 ... */
     private void applyExtras(Intent i) {
-        if (i == null || i.getExtras() == null) return;
+        if (i == null || i.getExtras() == null || !isPreview()) return;
         SharedPreferences.Editor e = Prefs.get(this).edit();
         for (String k : EXTRA_KEYS) {
             String v = i.getStringExtra(k);
@@ -1555,18 +2152,38 @@ public class MainActivity extends Activity {
         }
         String kb = i.getStringExtra("key_b64");
         if (kb != null) {
-            e.putString(Prefs.KEY, new String(android.util.Base64.decode(kb, android.util.Base64.DEFAULT),
-                    java.nio.charset.StandardCharsets.UTF_8));
+            try { e.putString(Prefs.KEY, new String(android.util.Base64.decode(kb, android.util.Base64.DEFAULT),
+                    java.nio.charset.StandardCharsets.UTF_8)); }
+            catch (IllegalArgumentException ignored) { toast("Некорректный local key"); }
         }
         e.apply();
         startTab = i.getIntExtra("tab", -1);
         if (i.hasExtra("more")) moreSub = i.getIntExtra("more", 0);
-        if (i.getBooleanExtra("demo", false)) History.seedDemo(); // debug: synthetic history, memory only
-        if (i.getBooleanExtra("test_sound", false)) testSound();
-        if (i.getBooleanExtra("autostart", false) && !MonitorService.running) {
-            startForegroundService(new Intent(this, MonitorService.class));
+        if (i.getBooleanExtra("demo", false)) History.seedDemo();
+        if (i.hasExtra("mock")) {
+            PreviewState.install(i.getStringExtra("mock"), getApplicationContext());
+            History.seedDemo();
         }
+        if (i.getBooleanExtra("test_sound", false)) testSound();
+
     }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQ_EXPORT_BACKUP || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        new Thread(() -> {
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new java.io.IOException("Не удалось открыть файл");
+                History.backup(this, out);
+                runOnUiThread(() -> toast("Копия истории сохранена"));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Не удалось сохранить копию: " + e.getMessage()));
+            }
+        }, "charge-history-export").start();
+    }
+
+    private boolean isPreview() { return getPackageName().endsWith(".preview"); }
 
     private void askBattery() {
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -1639,6 +2256,7 @@ public class MainActivity extends Activity {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
+        if (color == CARD || color == CARD2) g.setStroke(dp(1), 0xFF253541);
         return g;
     }
 
@@ -1654,6 +2272,8 @@ public class MainActivity extends Activity {
         t.setText(s);
         t.setTextSize(sp);
         t.setTextColor(color);
+        t.setIncludeFontPadding(false);
+        t.setFontFeatureSettings("tnum");
         if (bold) t.setTypeface(null, Typeface.BOLD);
         return t;
     }
@@ -1687,7 +2307,8 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(false);
         LinearLayout box = vbox();
-        box.setPadding(dp(16), dp(4), dp(16), dp(20));
+        int gutter = getResources().getConfiguration().screenWidthDp >= 600 ? 36 : 16;
+        box.setPadding(dp(gutter), dp(4), dp(gutter), dp(20));
         sv.addView(box);
         FrameLayout fl = new FrameLayout(this);
         fl.addView(sv, new FrameLayout.LayoutParams(-1, -1));
@@ -1698,7 +2319,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout card(LinearLayout parent) {
         LinearLayout c = vbox();
-        c.setBackground(round(CARD, 16));
+        c.setBackground(round(CARD, 20));
         c.setPadding(dp(16), dp(14), dp(16), dp(14));
         parent.addView(c, lp(-1, -2, 0, 0, 0, 12));
         return c;
@@ -1724,7 +2345,9 @@ public class MainActivity extends Activity {
         b.setTextSize(15);
         b.setTextColor(fg);
         b.setTypeface(null, Typeface.BOLD);
-        b.setBackground(round(bg, 16));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2286DDF4), round(bg, 14), null));
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setMinHeight(dp(48));
         b.setStateListAnimator(null);
         return b;
     }

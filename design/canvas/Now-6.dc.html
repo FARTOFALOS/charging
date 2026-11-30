@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Сейчас — стихии</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;300;400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#05060A}
+a{color:#62E6FF}a:hover{color:#B5F3FF}
+.n{font-family:Manrope,sans-serif;font-variant-numeric:tabular-nums}
+.lb{font-size:11px;color:#A2ACBC;font-weight:600}
+.gl{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:28px;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 18px 40px rgba(0,0,0,.35)}
+.demo{height:30px;padding:0 10px;border-radius:15px;font:600 11px Manrope,sans-serif;cursor:pointer}
+.col{display:flex;flex-direction:column;align-items:center;gap:6px;text-decoration:none;color:inherit}
+.glass{position:relative;border-radius:999px;background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.015));border:1px solid rgba(255,255,255,.13);overflow:hidden;box-shadow:inset 0 0 22px rgba(0,0,0,.65)}
+.shine{position:absolute;left:16%;top:7%;width:12%;height:62%;border-radius:999px;background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,0));pointer-events:none}
+@keyframes wv{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@keyframes pour{from{background-position:0 0}to{background-position:0 40px}}
+@keyframes ripple{0%{transform:translateX(-50%) scale(.3,.3);opacity:.9}100%{transform:translateX(-50%) scale(1.4,1);opacity:0}}
+@keyframes fall{0%{transform:translateY(0);opacity:0}10%{opacity:1}100%{transform:translateY(var(--d));opacity:.9}}
+@keyframes flick{0%,100%{transform:translateX(-50%) scaleY(1) skewX(0)}25%{transform:translateX(-52%) scaleY(1.08) skewX(-3deg)}50%{transform:translateX(-48%) scaleY(.93) skewX(2deg)}75%{transform:translateX(-51%) scaleY(1.05) skewX(-1deg)}}
+@keyframes ember{0%{transform:translateY(0);opacity:0}15%{opacity:1}100%{transform:translateY(-120px) translateX(6px);opacity:0}}
+.flame{position:absolute;bottom:0;left:50%;border-radius:50% 50% 38% 38% / 62% 62% 38% 38%;transform-origin:50% 100%;animation:flick ease-in-out infinite;filter:blur(.6px)}
+.grain{position:absolute;top:0;width:2px;height:2px;border-radius:50%;background:#F3D9A6;animation:fall linear infinite}
+.emb{position:absolute;bottom:10px;width:2px;height:2px;border-radius:50%;background:#FFD08A;box-shadow:0 0 6px #FF8A2B;animation:ember linear infinite}
+</style>
+</helmet>
+<div style="width:390px;height:400px;box-sizing:border-box;background:#05060A;color:#F2F5FA;font-family:Manrope,sans-serif;position:relative;overflow:hidden">
+<div aria-hidden="true" style="position:absolute;left:-140px;top:-160px;width:440px;height:440px;border-radius:50%;background:radial-gradient(circle,rgba(56,110,255,.28) 0%,rgba(56,110,255,0) 65%)"></div>
+<div aria-hidden="true" style="position:absolute;right:-160px;top:120px;width:400px;height:400px;border-radius:50%;background:radial-gradient(circle,rgba(255,110,40,.13) 0%,rgba(255,110,40,0) 65%)"></div>
+
+<div style="position:relative;padding:16px 14px 0;display:flex;flex-direction:column;gap:14px">
+<section class="gl" style="position:relative;padding:16px 18px 18px">
+  <sc-if value="{{lost}}" hint-placeholder-val="{{ false }}"><span class="n" style="position:absolute;right:16px;top:14px;font-size:11px;font-weight:700;color:#FF9DB4">нет связи {{lostFor}}</span></sc-if>
+  <div style="display:flex;justify-content:space-between;align-items:flex-end;opacity:{{dim}}">
+
+    <a class="col" href="G-Hist-I.dc.html" aria-label="Ток — открыть историю тока">
+      <span class="lb">Ток, А</span>
+      <span class="n" style="font-size:44px;font-weight:300;line-height:1;letter-spacing:-.03em;color:{{iCol}};text-shadow:0 0 26px {{iGlow}}">{{i}}</span>
+      <div class="glass" style="width:96px;height:200px;margin-top:6px">
+        <div style="position:absolute;left:50%;top:0;height:{{streamH}}%;width:{{sw}}px;margin-left:{{swHalf}}px;border-radius:0 0 3px 3px;background:repeating-linear-gradient(180deg,{{w2}} 0 12px,rgba(255,255,255,.75) 14px,{{w2}} 18px 40px);animation:pour .5s linear infinite;animation-play-state:{{play}};opacity:{{streamO}};box-shadow:0 0 10px {{w2}};transition:width .6s ease"></div>
+        <div style="position:absolute;left:0;right:0;bottom:0;height:{{iH}}%;background:linear-gradient(0deg,{{w1}},{{w2}});transition:height .9s ease">
+          <svg viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true" style="position:absolute;left:0;top:-9px;width:200%;height:10px;animation:wv {{wI}}s linear infinite;animation-play-state:{{play}}"><path d="M0 5 Q12.5 1 25 5 T50 5 T75 5 T100 5 T125 5 T150 5 T175 5 T200 5 V10 H0 Z" fill="{{w2}}"></path></svg>
+          <span style="position:absolute;left:50%;top:-4px;width:46px;height:9px;border-radius:50%;border:1.5px solid rgba(255,255,255,.7);animation:ripple 1s ease-out infinite;animation-play-state:{{play}};opacity:{{streamO}}"></span>
+          <span style="position:absolute;left:50%;top:-4px;width:46px;height:9px;border-radius:50%;border:1.5px solid rgba(255,255,255,.5);animation:ripple 1s ease-out infinite;animation-delay:-.5s;animation-play-state:{{play}};opacity:{{streamO}}"></span>
+        </div>
+        <div style="position:absolute;left:8px;right:8px;bottom:{{spH}}%;height:2px;margin-bottom:-1px;border-radius:1px;background:#FFC46B;box-shadow:0 0 10px #FFC46B"></div>
+        <div class="shine"></div>
+      </div>
+    </a>
+
+    <a class="col" href="G-Hist-V.dc.html" aria-label="Сеть — открыть историю напряжения">
+      <span class="lb">Сеть, В</span>
+      <span class="n" style="font-size:26px;font-weight:300;line-height:1;color:{{vCol}};text-shadow:0 0 18px {{vGlow}}">{{v}}</span>
+      <div class="glass" style="width:66px;height:200px;margin-top:6px;border-radius:20px">
+        <div style="position:absolute;left:0;right:0;bottom:38.6%;height:54.3%;border-top:1px dashed rgba(243,217,166,.4);border-bottom:1px dashed rgba(243,217,166,.4)"></div>
+        <div style="position:absolute;left:0;right:0;bottom:0;height:{{vH}}%;border-radius:45% 55% 0 0 / 14px 10px 0 0;background:radial-gradient(rgba(60,40,10,.35) 1px,transparent 1.6px) 0 0/5px 5px,radial-gradient(rgba(255,240,210,.35) 1px,transparent 1.6px) 2px 3px/6px 6px,linear-gradient(0deg,{{s1}},{{s2}});transition:height 1.2s ease"></div>
+        <div style="position:absolute;inset:0;opacity:{{grainO}}">
+          <sc-for list="{{grains}}" as="g" hint-placeholder-count="7"><span class="grain" style="left:{{g.l}}%;--d:{{fallPx}}px;animation-duration:{{g.d}}s;animation-delay:{{g.dl}}s;animation-play-state:{{play}}"></span></sc-for>
+        </div>
+        <div class="shine" style="opacity:.5"></div>
+      </div>
+    </a>
+
+    <a class="col" href="G-Hist-I.dc.html" aria-label="Мощность — открыть графики">
+      <span class="lb">кВт</span>
+      <span class="n" style="font-size:22px;font-weight:400;line-height:1;color:{{pCol}};text-shadow:0 0 16px {{pGlow}}">{{p}}</span>
+      <div class="glass" style="width:50px;height:200px;margin-top:6px;background:linear-gradient(180deg,#0C0705,#060303)">
+        <div style="position:absolute;left:0;right:0;bottom:0;height:{{pH}}%;transition:height .9s ease;opacity:{{fireO}}">
+          <span class="flame" style="width:40px;height:100%;background:radial-gradient(ellipse at 50% 92%,#FFF6C2 0%,#FFC14D 22%,#FF6A1A 52%,rgba(255,50,0,0) 74%);animation-duration:{{f1}}s;animation-play-state:{{play}}"></span>
+          <span class="flame" style="width:26px;height:78%;background:radial-gradient(ellipse at 50% 90%,#FFFFFF 0%,#FFE08A 30%,#FF9A2B 60%,rgba(255,80,0,0) 78%);animation-duration:{{f2}}s;animation-delay:-.3s;animation-play-state:{{play}}"></span>
+          <span class="flame" style="width:14px;height:48%;background:radial-gradient(ellipse at 50% 85%,#FFFFFF 0%,#BFE6FF 35%,rgba(120,180,255,0) 80%);animation-duration:{{f3}}s;animation-delay:-.6s;animation-play-state:{{play}}"></span>
+        </div>
+        <div style="position:absolute;inset:0;overflow:hidden;opacity:{{emberO}}">
+          <span class="emb" style="left:18px;animation-duration:2.4s;animation-play-state:{{play}}"></span>
+          <span class="emb" style="left:28px;animation-duration:3.1s;animation-delay:-1s;animation-play-state:{{play}}"></span>
+          <span class="emb" style="left:23px;animation-duration:2.7s;animation-delay:-1.9s;animation-play-state:{{play}}"></span>
+        </div>
+        <div class="shine" style="opacity:.5"></div>
+      </div>
+    </a>
+  </div>
+</section>
+
+<div style="display:flex;flex-direction:column;gap:6px;padding:0 4px">
+  <span style="font-size:10px;color:#6F7A8C;letter-spacing:.08em;text-transform:uppercase">Показ для выбора · состояние</span>
+  <div style="display:flex;flex-wrap:wrap;gap:6px">
+    <sc-for list="{{modes}}" as="m" hint-placeholder-count="4"><button type="button" class="demo" onClick="{{m.pick}}" style="border:1px solid {{m.bd}};background:{{m.bg}};color:{{m.fg}}">{{m.label}}</button></sc-for>
+  </div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":400}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { t: 0, mode: 'chg', at: 0 }; }
+  componentDidMount() { this.iv = setInterval(() => this.setState(s => ({ t: s.t + 1 })), 1000); }
+  componentWillUnmount() { clearInterval(this.iv); }
+  renderVals() {
+    const { t, mode, at } = this.state;
+    const sp = 30;
+    const val = s => {
+      const m = s >= at ? mode : 'chg';
+      if (m === 'chg') { const i = 28.6 + 0.25 * Math.sin(s * 1.3) + 0.12 * Math.sin(s * 3.1); return { i, v: 216.2 - 0.37 * (i - 28.6) + 0.6 * Math.sin(s * 0.7) }; }
+      if (m === 'pause') return { i: 2.1 + 0.2 * Math.abs(Math.sin(s * 0.9)), v: 226.4 + 0.4 * Math.sin(s * 0.7) };
+      if (m === 'stop') return { i: 0, v: 228.6 + 0.3 * Math.sin(s * 0.7) };
+      return null;
+    };
+    const lost = mode === 'lost';
+    const x = val(lost ? at - 1 : t);
+    const I = x.i, V = x.v, P = Math.round(V * I / 100) / 10;
+    const vBad = V < 207 || V > 245, low = I > 0 && I < 0.6 * sp;
+    const ir = Math.min(1, I / 32), pr = Math.min(1, P / 7.4), vr = Math.max(0, Math.min(1, (V - 180) / 70));
+    const iH = Math.max(1.5, ir * 100);
+    const sw = I < 0.5 ? 0 : Math.round(2 + 10 * ir);
+    const w = lost ? ['#2C3340', '#5D6676'] : low ? ['#7A2440', '#FF7A9A'] : ['#0B3F7A', '#4FB6FF'];
+    const s = lost ? ['#3A3F48', '#6B7078'] : vBad ? ['#8A4A12', '#FFB36B'] : ['#7A5A2C', '#E9C98E'];
+    const grains = [18, 34, 50, 64, 78, 42, 26].map((l, q) => ({ l, d: (1.6 + (q % 3) * 0.4).toFixed(1), dl: (-q * 0.45).toFixed(2) }));
+    const on = q => q === mode;
+    return {
+      lost, lostFor: (t - at + 1) + ' с', dim: lost ? 0.5 : 1, play: lost ? 'paused' : 'running',
+      i: I.toFixed(1), v: V.toFixed(1), p: P.toFixed(1),
+      iH: iH.toFixed(1), streamH: (100 - iH + 2).toFixed(1), sw, swHalf: (-sw / 2).toFixed(1), streamO: sw > 0 && !lost ? 1 : 0, spH: (sp / 32 * 100).toFixed(1),
+      w1: w[0], w2: w[1], wI: I >= 3 && !lost ? (2.6 - 1.6 * ir).toFixed(2) : 6,
+      iCol: lost ? '#8F9AAC' : low ? '#FF7A9A' : I === 0 ? '#C3CAD6' : '#4FB6FF', iGlow: lost || I === 0 ? 'transparent' : low ? 'rgba(255,122,154,.5)' : 'rgba(79,182,255,.5)',
+      vH: Math.max(2, vr * 100).toFixed(1), s1: s[0], s2: s[1], grains, grainO: lost ? 0 : 1, fallPx: Math.round(200 * (1 - vr)) - 4,
+      vCol: lost ? '#8F9AAC' : vBad ? '#FFB36B' : '#F3D9A6', vGlow: lost ? 'transparent' : vBad ? 'rgba(255,179,107,.5)' : 'rgba(243,217,166,.35)',
+      pH: Math.max(3, pr * 100).toFixed(1), fireO: P > 0.05 && !lost ? 1 : lost ? 0.2 : 0, emberO: P > 1 && !lost ? 1 : 0,
+      f1: (1.2 - 0.4 * pr).toFixed(2), f2: (0.9 - 0.3 * pr).toFixed(2), f3: (0.7 - 0.2 * pr).toFixed(2),
+      pCol: lost ? '#8F9AAC' : P > 0.05 ? '#FFC98A' : '#C3CAD6', pGlow: lost || P < 0.05 ? 'transparent' : 'rgba(255,140,50,' + (0.25 + 0.5 * pr).toFixed(2) + ')',
+      modes: [['chg', 'Заряжается'], ['pause', 'Авто взяло паузу'], ['lost', 'Нет связи'], ['stop', 'Остановлена']].map(q => ({ label: q[1], pick: () => this.setState({ mode: q[0], at: this.state.t }), bg: on(q[0]) ? 'rgba(255,255,255,.1)' : 'transparent', fg: on(q[0]) ? '#F2F5FA' : '#8F9AAC', bd: on(q[0]) ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.08)' }))
+    };
+  }
+}
+</script>
+</body>
+</html>

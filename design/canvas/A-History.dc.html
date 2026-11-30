@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Кокпит — История</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#06080C}
+a{color:#3DD6FF}a:hover{color:#8BE6FF}
+.mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#8A97A8;font-weight:500}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;border-radius:14px;text-decoration:none;color:#8A97A8;font-size:11px;font-weight:500}
+.chip{height:34px;padding:0 14px;border-radius:17px;border:1px solid #1C2430;background:transparent;color:#B9C4D2;font:500 13px Inter,sans-serif;cursor:pointer}
+.row{display:flex;align-items:center;gap:12px;padding:12px 14px;text-decoration:none;color:inherit;border-top:1px solid #161E29}
+</style>
+</helmet>
+<div style="width:390px;height:844px;box-sizing:border-box;background:#06080C;color:#E8EEF6;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden">
+
+<header style="padding:20px 20px 0;display:flex;justify-content:space-between;align-items:center">
+  <h1 style="margin:0;font-family:Unbounded,sans-serif;font-size:22px;font-weight:600">История</h1>
+  <div style="display:flex;align-items:center;gap:6px">
+    <button type="button" aria-label="Предыдущая неделя" style="width:32px;height:32px;border-radius:10px;border:1px solid #1C2430;background:#0E131B;color:#B9C4D2;cursor:pointer">‹</button>
+    <span class="mono" style="font-size:13px;color:#B9C4D2">24–30.11</span>
+    <button type="button" aria-label="Следующая неделя" style="width:32px;height:32px;border-radius:10px;border:1px solid #1C2430;background:#0E131B;color:#3A4656;cursor:pointer">›</button>
+  </div>
+</header>
+
+<div role="tablist" style="margin:16px 16px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;background:#0E131B;border:1px solid #1C2430;border-radius:14px">
+  <button type="button" role="tab" aria-selected="true" style="height:34px;border:0;border-radius:10px;background:#16263A;color:#3DD6FF;font:600 13px Inter,sans-serif">Сессии</button>
+  <button type="button" role="tab" style="height:34px;border:0;border-radius:10px;background:transparent;color:#8A97A8;font:500 13px Inter,sans-serif">Графики</button>
+  <button type="button" role="tab" style="height:34px;border:0;border-radius:10px;background:transparent;color:#8A97A8;font:500 13px Inter,sans-serif">События</button>
+</div>
+
+<section style="margin:12px 16px 0;padding:16px;background:#0E131B;border:1px solid #1C2430;border-radius:18px;display:flex;flex-direction:column;gap:10px">
+  <div style="display:flex;justify-content:space-between;align-items:baseline">
+    <span class="lbl">Кошелёк · неделя</span>
+    <span style="font-size:12px;color:#8A97A8">3 сессии · 1 прервана</span>
+  </div>
+  <div style="display:flex;align-items:baseline;gap:10px">
+    <span class="mono" style="font-size:34px;font-weight:500;color:#F2F6FB">125.71</span>
+    <span style="font-size:14px;color:#8A97A8">грн</span>
+    <span class="mono" style="margin-left:auto;font-size:15px;color:#B9C4D2">44.7 кВт·ч</span>
+  </div>
+  <div style="display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px">
+    <div style="width:70%;background:#7C8CFF"></div>
+    <div style="width:30%;background:#3DD6FF"></div>
+  </div>
+  <div style="display:flex;justify-content:space-between;font-size:12px;color:#B9C4D2">
+    <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#7C8CFF;margin-right:6px"></span>Ночь <span class="mono">31.2 кВт·ч · 2.16</span></span>
+    <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#3DD6FF;margin-right:6px"></span>День <span class="mono">13.5 · 4.32</span></span>
+  </div>
+</section>
+
+<section style="margin:12px 16px 0;padding:14px 16px 12px;background:#0E131B;border:1px solid #1C2430;border-radius:18px;display:flex;flex-direction:column;gap:10px">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <span style="font-size:13px;color:#B9C4D2">{{caption}}</span>
+    <div style="display:flex;gap:4px">
+      <button type="button" class="chip" onClick="{{toKwh}}" style="height:28px;padding:0 10px;font-size:12px;background:{{kwhBg}};color:{{kwhFg}}">кВт·ч</button>
+      <button type="button" class="chip" onClick="{{toUah}}" style="height:28px;padding:0 10px;font-size:12px;background:{{uahBg}};color:{{uahFg}}">грн</button>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;align-items:end;height:112px">
+    <sc-for list="{{bars}}" as="b" hint-placeholder-count="7">
+      <button type="button" onClick="{{b.pick}}" aria-label="{{b.aria}}" style="height:112px;border:0;padding:0;background:transparent;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;gap:4px;cursor:pointer">
+        <span class="mono" style="font-size:10px;color:{{b.valColor}};text-align:center">{{b.val}}</span>
+        <span style="display:block;height:{{b.h}}px;border-radius:6px;background:{{b.bg}};box-shadow:{{b.glow}}"></span>
+      </button>
+    </sc-for>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px">
+    <sc-for list="{{bars}}" as="b" hint-placeholder-count="7"><span class="mono" style="font-size:11px;color:#6E7D90;text-align:center">{{b.day}}</span></sc-for>
+  </div>
+</section>
+
+<section style="margin:12px 16px 0;background:#0E131B;border:1px solid #1C2430;border-radius:18px;overflow:hidden">
+  <a class="row" href="A-Session.dc.html" style="border-top:0">
+    <span style="width:8px;height:8px;border-radius:50%;background:#3EE08F;box-shadow:0 0 8px #3EE08F"></span>
+    <span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px;font-weight:500">Сегодня, 20:00 · идёт</span><span style="font-size:12px;color:#8A97A8">1 ч 42 мин · день</span></span>
+    <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="mono" style="font-size:14px">44.93 грн</span><span class="mono" style="font-size:11px;color:#8A97A8">10.4 кВт·ч</span></span>
+  </a>
+  <a class="row" href="A-Session.dc.html">
+    <span style="width:8px;height:8px;border-radius:50%;background:#7C8CFF"></span>
+    <span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px;font-weight:500">28.11, 23:05 – 05:40</span><span style="font-size:12px;color:#8A97A8">6 ч 35 мин · ночь</span></span>
+    <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="mono" style="font-size:14px">67.39 грн</span><span class="mono" style="font-size:11px;color:#8A97A8">31.2 кВт·ч</span></span>
+  </a>
+  <a class="row" href="A-Session.dc.html">
+    <span style="width:8px;height:8px;border-radius:50%;background:#FFB547"></span>
+    <span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-size:14px;font-weight:500">26.11, 19:10 – 19:58</span><span style="font-size:12px;color:#FFB547">прервана · нет связи 3 мин</span></span>
+    <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="mono" style="font-size:14px">13.39 грн</span><span class="mono" style="font-size:11px;color:#8A97A8">3.1 кВт·ч</span></span>
+  </a>
+</section>
+
+<nav class="nav" style="margin-top:auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:8px 12px 16px;border-top:1px solid #121A24;background:rgba(6,8,12,.9)">
+  <a href="Main.dc.html"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"></path></svg>Сейчас</a>
+  <a href="A-History.dc.html" style="background:#0F1C2A;color:#3DD6FF"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>История</a>
+  <a href="#"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></svg>Сценарии</a>
+  <a href="#"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg>Ещё</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { unit: 'uah', sel: 6 }; }
+  renderVals() {
+    const unit = this.state.unit, sel = this.state.sel;
+    const days = ['24', '25', '26', '27', '28', '29', '30'];
+    const kwh = [0, 0, 3.1, 0, 31.2, 0, 10.4];
+    const uah = [0, 0, 13.39, 0, 67.39, 0, 44.93];
+    const night = [false, false, false, false, true, false, false];
+    const vals = unit === 'uah' ? uah : kwh;
+    const max = Math.max.apply(null, vals);
+    const bars = days.map((d, i) => {
+      const v = vals[i], on = i === sel;
+      const base = night[i] ? '#7C8CFF' : '#3DD6FF';
+      return {
+        day: d, h: v > 0 ? Math.max(6, Math.round(88 * v / max)) : 4,
+        val: v > 0 ? (unit === 'uah' ? v.toFixed(0) : v.toFixed(1)) : '',
+        valColor: on ? '#F2F6FB' : '#6E7D90',
+        bg: v > 0 ? (on ? base : base + '66') : '#161E29',
+        glow: on && v > 0 ? '0 0 14px ' + base + '88' : 'none',
+        aria: d + '.11: ' + (unit === 'uah' ? uah[i] + ' грн' : kwh[i] + ' кВт·ч'),
+        pick: () => this.setState({ sel: i })
+      };
+    });
+    const v = vals[sel];
+    const caption = days[sel] + '.11 · ' + (v > 0 ? (unit === 'uah' ? uah[sel].toFixed(2) + ' грн · ' + kwh[sel] + ' кВт·ч' : kwh[sel] + ' кВт·ч · ' + uah[sel].toFixed(2) + ' грн') : 'без зарядки');
+    const on = '#16263A', off = 'transparent';
+    return {
+      bars, caption,
+      toKwh: () => this.setState({ unit: 'kwh' }), toUah: () => this.setState({ unit: 'uah' }),
+      kwhBg: unit === 'kwh' ? on : off, kwhFg: unit === 'kwh' ? '#3DD6FF' : '#8A97A8',
+      uahBg: unit === 'uah' ? on : off, uahFg: unit === 'uah' ? '#3DD6FF' : '#8A97A8'
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -58,6 +58,8 @@ public class TuyaClient implements Closeable {
         this.localKey = localKey.getBytes(StandardCharsets.UTF_8);
         this.version = version;
         if (this.localKey.length != 16) throw new IllegalArgumentException("local_key must be 16 characters");
+        if (!"3.3".equals(version) && !"3.4".equals(version) && !"3.5".equals(version))
+            throw new IllegalArgumentException("unsupported Tuya protocol");
     }
 
     public void connect(int timeoutMs) throws IOException {
@@ -95,11 +97,13 @@ public class TuyaClient implements Closeable {
      * Writes data points, e.g. {"115":18}. Only protocol 3.3 is implemented; the caller is responsible
      * for validating the values (ranges, caps) before sending anything to the charger.
      */
-    public void sendControl(String dpsJson) throws IOException {
+    public int sendControl(String dpsJson) throws IOException {
         if (!canControl()) throw new IOException("control is implemented for protocol 3.3 only");
         long t = System.currentTimeMillis() / 1000;
         String json = "{\"devId\":\"" + devId + "\",\"uid\":\"" + devId + "\",\"t\":\"" + t + "\",\"dps\":" + dpsJson + "}";
+        int sequence = seq;
         send(CONTROL, json.getBytes(StandardCharsets.UTF_8));
+        return sequence;
     }
 
     /** Asks the device to report the given data points (some firmware ignores this). Reply arrives as status frames. */
@@ -197,6 +201,8 @@ public class TuyaClient implements Closeable {
     /** Blocks until one frame arrives (or SocketTimeoutException). */
     public Frame readFrame() throws IOException {
         RawFrame f = readFrameRaw("3.3".equals(version) ? localKey : sessionKey);
+        // A device error/negative ACK must never be passed to callers as usable telemetry.
+        if (f.retcode != null && f.retcode.intValue() != 0) return f;
         if (f.raw != null && f.raw.length > 0) {
             byte[] p = f.raw;
             String v = version;
@@ -208,10 +214,29 @@ public class TuyaClient implements Closeable {
     }
 
     private RawFrame readFrameRaw(byte[] key) throws IOException {
-        int prefix = in.readInt();
-        while (prefix != PREFIX_55AA && prefix != PREFIX_6699) {
-            prefix = (prefix << 8) | (in.readUnsignedByte()); // resync byte by byte
+        // Only a timeout before the first byte is an ordinary idle poll. Once a frame has
+        // started, readFully can consume bytes before timing out. Continuing on that socket
+        // would interpret its remainder as a new frame, so fail closed and reconnect instead.
+        int first;
+        try { first = in.readUnsignedByte(); }
+        catch (SocketTimeoutException idle) { throw idle; }
+        catch (IOException failed) { close(); throw failed; }
+        try {
+            int prefix = (first << 24) | (in.readUnsignedByte() << 16)
+                    | (in.readUnsignedByte() << 8) | in.readUnsignedByte();
+            return readFrameBody(key, prefix);
+        } catch (IOException failed) {
+            close();
+            if (failed instanceof SocketTimeoutException)
+                throw new IOException("incomplete Tuya frame: connection closed", failed);
+            throw failed;
         }
+    }
+
+    private RawFrame readFrameBody(byte[] key, int prefix) throws IOException {
+        int expectedPrefix = "3.5".equals(version) ? PREFIX_6699 : PREFIX_55AA;
+        if (prefix != expectedPrefix) throw new IOException("invalid Tuya frame prefix");
+        if (key == null || key.length != 16) throw new IOException("missing Tuya session key");
         RawFrame f = new RawFrame();
         if (prefix == PREFIX_6699) {
             byte[] hdr = new byte[14];
@@ -224,11 +249,12 @@ public class TuyaClient implements Closeable {
             if (len < 28 || len > 65536) throw new IOException("bad frame length " + len);
             byte[] body = new byte[len];
             in.readFully(body);
-            in.readInt(); // suffix
+            if (in.readInt() != SUFFIX_6699) throw new IOException("invalid Tuya frame suffix");
             byte[] iv = Arrays.copyOfRange(body, 0, 12);
             byte[] ct = Arrays.copyOfRange(body, 12, len);
             byte[] p = gcm(Cipher.DECRYPT_MODE, key, iv, hdr, ct);
-            if (p.length >= 4 && (ByteBuffer.wrap(p).getInt() & 0xFFFFFF00) == 0) {
+            if (p.length >= 4 && ((ByteBuffer.wrap(p).getInt() & 0xFFFFFF00) == 0
+                    || (p.length > 4 && p[0] != '{' && p[4] == '{'))) {
                 f.retcode = ByteBuffer.wrap(p).getInt();
                 p = Arrays.copyOfRange(p, 4, p.length);
             }
@@ -238,19 +264,36 @@ public class TuyaClient implements Closeable {
         f.seq = in.readInt();
         f.cmd = in.readInt();
         int len = in.readInt();
-        if (len < 8 || len > 65536) throw new IOException("bad frame length " + len);
+        boolean v34 = "3.4".equals(version);
+        int tail = v34 ? 36 : 8;
+        if (len < tail || len > 65536) throw new IOException("bad frame length " + len);
         byte[] rest = new byte[len];
         in.readFully(rest);
-        int tail = "3.4".equals(version) ? 36 : 8;
-        byte[] p = Arrays.copyOfRange(rest, 0, Math.max(0, len - tail));
+        if (ByteBuffer.wrap(rest, len - 4, 4).getInt() != SUFFIX_55AA)
+            throw new IOException("invalid Tuya frame suffix");
+        ByteBuffer signed = ByteBuffer.allocate(16 + len - tail);
+        signed.putInt(prefix).putInt(f.seq).putInt(f.cmd).putInt(len).put(rest, 0, len - tail);
+        byte[] receivedCheck = Arrays.copyOfRange(rest, len - tail, len - 4);
+        byte[] expectedCheck;
+        if (v34) {
+            expectedCheck = hmac(key, signed.array());
+        } else {
+            CRC32 crc = new CRC32();
+            crc.update(signed.array());
+            expectedCheck = ByteBuffer.allocate(4).putInt((int) crc.getValue()).array();
+        }
+        if (!MessageDigest.isEqual(expectedCheck, receivedCheck))
+            throw new IOException(v34 ? "Tuya frame HMAC mismatch" : "Tuya frame CRC mismatch");
+        byte[] p = Arrays.copyOfRange(rest, 0, len - tail);
         if (p.length >= 4 && (ByteBuffer.wrap(p).getInt() & 0xFFFFFF00) == 0) {
             f.retcode = ByteBuffer.wrap(p).getInt();
             p = Arrays.copyOfRange(p, 4, p.length);
         }
+        if (f.retcode != null && f.retcode.intValue() != 0) return f;
         if (p.length == 0) { f.raw = p; return f; }
         if ("3.3".equals(version) && p.length >= 15 && p[0] == '3' && p[1] == '.' && p[2] == '3')
             p = Arrays.copyOfRange(p, 15, p.length);
-        if (p.length % 16 != 0) { f.raw = p; return f; } // plain text error message
+        if (p.length % 16 != 0) throw new IOException("invalid encrypted Tuya payload length");
         f.raw = ecb(Cipher.DECRYPT_MODE, key, p, true);
         return f;
     }

@@ -2,7 +2,9 @@ package com.chargewatch;
 
 import android.content.Context;
 
-import java.util.Calendar;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 
 /**
  * Household electricity price by time of day. Ukraine's two-zone meter: night 23:00-07:00 costs half of the day price
@@ -13,11 +15,14 @@ final class Tariff {
 
     /** Minutes since midnight of an "HH:MM" string, or -1 when it cannot be read. */
     static int minutes(String hhmm) {
-        try {
-            String[] p = hhmm.trim().split(":");
-            return Integer.parseInt(p[0]) * 60 + Integer.parseInt(p[1]);
-        } catch (Exception e) {
-            return -1;
+        return ChargeLogic.minutes(hhmm == null ? "" : hhmm.trim());
+    }
+
+    static ZoneId zone(Context c) {
+        try { return ZoneId.of(Prefs.str(c, Prefs.ZONE)); }
+        catch (java.time.DateTimeException e) {
+            try { return ZoneId.of("Europe/Kyiv"); }
+            catch (java.time.DateTimeException oldTzData) { return ZoneId.of("Europe/Kiev"); }
         }
     }
 
@@ -28,21 +33,20 @@ final class Tariff {
     /** True when the local time of t falls into the night zone (the zone may wrap over midnight). */
     static boolean nightAt(Context c, long t) {
         if (!twoZone(c)) return false;
-        Calendar cal = Calendar.getInstance();
-        cal.setTimeInMillis(t);
-        int m = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-        int a = minutes(Prefs.str(c, Prefs.NIGHT_START)), b = minutes(Prefs.str(c, Prefs.NIGHT_END));
-        return a <= b ? (m >= a && m < b) : (m >= a || m < b);
+        ZonedDateTime time = Instant.ofEpochMilli(t).atZone(zone(c));
+        return ChargeLogic.inWindow(time.getHour() * 60 + time.getMinute(),
+                minutes(Prefs.str(c, Prefs.NIGHT_START)), minutes(Prefs.str(c, Prefs.NIGHT_END)));
     }
 
-    static double dayPrice(Context c) { return Prefs.num(c, Prefs.TARIFF); }
+    static double dayPrice(Context c) { return Math.max(0, Prefs.num(c, Prefs.TARIFF)); }
 
-    static double nightPrice(Context c) { return twoZone(c) ? Prefs.num(c, Prefs.TARIFF_NIGHT) : dayPrice(c); }
+    static double nightPrice(Context c) { return twoZone(c) ? Math.max(0, Prefs.num(c, Prefs.TARIFF_NIGHT)) : dayPrice(c); }
 
     static double priceAt(Context c, long t) { return nightAt(c, t) ? nightPrice(c) : dayPrice(c); }
 
     /** Money for a session: energy per zone times the price that applied when it was recorded (or today's price if none was stored). */
     static double cost(Context c, History.Session s) {
+        if (Double.isFinite(s.costKnown)) return s.costKnown;
         double pd = s.pDay > 0 ? s.pDay : dayPrice(c);
         double pn = s.pNight > 0 ? s.pNight : nightPrice(c);
         return s.kwhDay * pd + s.kwhNight * pn;
