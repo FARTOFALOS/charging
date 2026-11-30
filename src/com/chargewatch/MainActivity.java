@@ -424,10 +424,10 @@ public class MainActivity extends Activity {
         box.addView(hCommand, lp(-1, -2, 4, 8, 4, 0));
 
         LinearLayout journal = card(box);
-        journal.addView(tv("Последнее событие", 14, TXT, true));
+        journal.addView(tv("Включение и выключение", 14, TXT, true));
         hEvent = tv("", 13, MUTED, false);
         journal.addView(hEvent, lp(-1, -2, 0, 6, 0, 8));
-        journal.setOnClickListener(v -> { moreSub = 0; showTab(4); });
+        journal.setOnClickListener(v -> showTab(5));
         toggleBtn = pill("Включить мониторинг", CARD2, TXT);
         toggleBtn.setOnClickListener(v -> onToggle());
         box.addView(toggleBtn, lp(-1, -2, 0, 0, 0, 12));
@@ -535,6 +535,33 @@ public class MainActivity extends Activity {
         dndBtn.setVisibility(ok ? View.GONE : View.VISIBLE);
         MonitorService.createChannels(this);
         updateVoiceLabel();
+    }
+
+    private long onOffAt;
+
+    /** Two lines from History: when charging last switched on and when it last stopped, with times. */
+    private CharSequence lastOnOff(long now) {
+        History.Event on = null, off = null;
+        for (History.Event e : History.events()) {
+            String t = e.title == null ? "" : e.title;
+            boolean isOn = t.startsWith("Зарядка началась") || t.startsWith("Зарядка возобновилась");
+            boolean isOff = t.startsWith("Зарядка завершена") || t.startsWith("Ток упал") || t.startsWith("Станция не отвечает")
+                    || t.startsWith("Станция сообщила: автомобиль отключён") || t.contains("Ошибка зарядки") || t.contains("Неисправность зарядки");
+            if (isOn && (on == null || e.t > on.t)) on = e;
+            if (isOff && (off == null || e.t > off.t)) off = e;
+        }
+        if (on == null && off == null) return "Включений и выключений ещё не записано";
+        StringBuilder b = new StringBuilder();
+        History.Event first = on != null && (off == null || on.t >= off.t) ? on : off, second = first == on ? off : on;
+        for (History.Event e : new History.Event[]{first, second}) {
+            if (e == null) continue;
+            if (b.length() > 0) b.append('\n');
+            boolean today = new SimpleDateFormat("ddMMyy", Locale.US).format(new Date(e.t)).equals(new SimpleDateFormat("ddMMyy", Locale.US).format(new Date(now)));
+            b.append(e == on ? "▲ " : "▼ ")
+             .append(new SimpleDateFormat(today ? "HH:mm" : "dd.MM HH:mm", Locale.US).format(new Date(e.t)))
+             .append(" · ").append(e.title);
+        }
+        return b.toString();
     }
 
     private void styleMetricChips() {
@@ -875,7 +902,8 @@ public class MainActivity extends Activity {
         silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
         toggleBtn.setVisibility(running ? View.VISIBLE : View.GONE);
         toggleBtn.setText("Выключить мониторинг");
-        hEvent.setText(History.storageError().isEmpty() ? (MonitorService.lastEvent.isEmpty() ? "Событий пока нет" : MonitorService.lastEvent) : History.storageError());
+        if (!History.storageError().isEmpty()) hEvent.setText(History.storageError());
+        else if (now - onOffAt >= 10000) { onOffAt = now; hEvent.setText(lastOnOff(now)); }
     }
 
     // ================================================================== redesigned tabs
