@@ -97,6 +97,7 @@ public class MainActivity extends Activity {
     private ProgressBar sessBar;
     private Button toggleBtn, silenceBtn;
     private Switch modeSw;
+    private LinearLayout soundHolder;
     private boolean modeBinding;
     // control
     private TextView ctlStatus, curVal, curInfo, delayVal, timeVal, rfidInfo, runState, runNote;
@@ -427,7 +428,8 @@ public class MainActivity extends Activity {
         toggleBtn.setOnClickListener(v -> onToggle());
         box.addView(toggleBtn, lp(-1, -2, 0, 0, 0, 12));
 
-        LinearLayout mode = card(box);
+        soundHolder = vbox();   // shown in Ещё → Настройки, not on the Pult
+        LinearLayout mode = card(soundHolder);
         mode.addView(tv("Как сообщать о событиях", 15, TXT, true));
         LinearLayout mrow = hbox();
         mrow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2574,6 +2576,7 @@ public class MainActivity extends Activity {
         field(c1, "Local key (16 символов)", Prefs.KEY, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         field(c1, "Версия протокола (auto / 3.3 / 3.4 / 3.5)", Prefs.VERSION, InputType.TYPE_CLASS_TEXT);
 
+        if (soundHolder != null) box.addView(soundHolder);
         LinearLayout c2 = card(box);
         c2.addView(tv("Оповещения", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
         field(c2, "Порог тока, А (ниже — тревога)", Prefs.THRESHOLD, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
