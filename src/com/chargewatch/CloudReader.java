@@ -1,0 +1,100 @@
+package com.chargewatch;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.*;
+import java.net.URL;
+import java.util.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.HttpsURLConnection;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Tuya personal project, fixed hosts, GET only. Never log tokens or response bodies. */
+final class CloudReader {
+    private final String id, secret, host, path;
+    private String token = "";
+    private long renew;
+    static final long MAX_AGE = 60000;
+
+    CloudReader(String id, String secret, String device, boolean west) {
+        if (!id.matches("[a-zA-Z0-9_-]+") || secret.isEmpty() || !device.matches("[a-zA-Z0-9_-]+"))
+            throw new IllegalArgumentException();
+        this.id = id;
+        this.secret = secret;
+        host = west ? "https://openapi-weaz.tuyaeu.com" : "https://openapi.tuyaeu.com";
+        path = "/v2.0/cloud/thing/" + device + "/shadow/properties";
+    }
+
+    static String sign(String id, String token, String time, String nonce, String path, String secret) throws Exception {
+        String body = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        String data = id + token + time + nonce + "GET\n" + body + "\n\n" + path;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(UTF_8), "HmacSHA256"));
+        StringBuilder out = new StringBuilder();
+        for (byte b : mac.doFinal(data.getBytes(UTF_8))) out.append(String.format(Locale.US, "%02X", b));
+        return out.toString();
+    }
+
+    static final class Failure extends IOException {
+        Failure(String message) { super(message); }
+    }
+
+    private JSONObject get(String endpoint, String access) throws Exception {
+        HttpsURLConnection c = (HttpsURLConnection) new URL(host + endpoint).openConnection();
+        try {
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(5000);
+            String t = Long.toString(System.currentTimeMillis()), nonce = UUID.randomUUID().toString();
+            c.setRequestProperty("client_id", id);
+            c.setRequestProperty("t", t);
+            c.setRequestProperty("nonce", nonce);
+            c.setRequestProperty("sign_method", "HMAC-SHA256");
+            c.setRequestProperty("sign", sign(id, access, t, nonce, endpoint, secret));
+            if (!access.isEmpty()) c.setRequestProperty("access_token", access);
+            int status = c.getResponseCode();
+            if (status != 200) throw new Failure("HTTP " + status);
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; (n = in.read(buf)) != -1;) {
+                    bytes.write(buf, 0, n);
+                    if (bytes.size() > 262144) throw new Failure("Слишком большой ответ");
+                }
+                JSONObject envelope = new JSONObject(bytes.toString("UTF-8"));
+                if (!envelope.optBoolean("success")) {
+                    int code = envelope.optInt("code", -1);
+                    if (code == 1010 || code == 1011 || code == 1012) renew = 0;
+                    throw new Failure("Код Tuya " + code);
+                }
+                return envelope.getJSONObject("result");
+            }
+        } finally { c.disconnect(); }
+    }
+
+    TelemetrySnapshot read(String current) throws Exception {
+        if (System.currentTimeMillis() >= renew) {
+            JSONObject grant = get("/v1.0/token?grant_type=1", "");
+            token = grant.getString("access_token");
+            renew = System.currentTimeMillis() + Math.max(0, grant.optLong("expire_time", 3600) - 90) * 1000;
+        }
+        return parse(get(path, token).getJSONArray("properties"), current, System.currentTimeMillis());
+    }
+
+    static TelemetrySnapshot parse(JSONArray properties, String current, long now) throws Exception {
+        Map<String,Object> values = new TreeMap<>();
+        Map<String,Long> times = new TreeMap<>();
+        for (int i = 0; i < properties.length(); i++) {
+            JSONObject p = properties.getJSONObject(i);
+            String dp = p.optString("dp_id", "");
+            long at = p.optLong("time", 0);
+            if (!dp.matches("[0-9]+") || p.isNull("value") || at <= times.getOrDefault(dp, 0L) || at > now) continue;
+            values.put(dp, p.get("value"));
+            times.put(dp, at);
+        }
+        if (!times.containsKey(current)) throw new Failure("Нет замера тока DP " + current);
+        return new TelemetrySnapshot(times.get(current), values, times, MAX_AGE);
+    }
+}

@@ -1,0 +1,39 @@
+package com.chargewatch;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class CloudReaderTest {
+    static int count;
+    static void check(boolean ok) {
+        if (!ok) throw new AssertionError("Test " + (count+1));
+        count++;
+    }
+    static JSONObject dp(int id, long time, Object value) throws Exception {
+        return new JSONObject().put("dp_id", id).put("time", time).put("value", value);
+    }
+    public static void main(String[] args) throws Exception {
+        check(CloudReader.sign("id", "token", "123", "nonce", "/path", "test-secret")
+                .equals("ED3DE3B9D841FD2203C119C7DC04407A4C00D36A5056638E142025FEDB266298"));
+        long now = 1700000000000L;
+        JSONArray response = new JSONArray().put(dp(105, now-10000, 162)).put(dp(105, now-20000, 0))
+                .put(dp(102, now-60000, 2300)).put(dp(109, now+100, 999)).put(dp(110, now, 315));
+        TelemetrySnapshot r = CloudReader.parse(response, "105", now);
+        check(r.receivedAt == now-10000);
+        check(r.number("105", 10, now) == 16.2);
+        check(Double.isNaN(r.number("102", 10, now)));
+        check(Double.isNaN(r.number("109", 10, now)));
+        check(r.number("110", 10, now) == 31.5);
+        check(!CloudReader.parse(response, "105", now+50000).isFresh(now+50000));
+        try { CloudReader.parse(response, "999", now); throw new AssertionError(); }
+        catch (CloudReader.Failure expected) { count++; }
+        try { new CloudReader("id", "secret", "../devices", false); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { count++; }
+        CurrentDrop drop = new CurrentDrop(6000, 60000);
+        drop.measure(r.receivedAt, 16.2, 3);
+        check(drop.measure(now, 0, 3) == CurrentDrop.Event.FIRST_LOW);
+        check(drop.measure(now, 0, 3) == CurrentDrop.Event.NONE);
+        check(drop.measure(now+10000, 0, 3) == CurrentDrop.Event.LOW_WITH_REPLIES);
+        System.out.println("Cloud tests passed: " + count);
+    }
+}
