@@ -64,7 +64,12 @@ public class MonitorService extends Service implements Runnable {
     public static volatile boolean connected;
     static volatile boolean remote;
     private CloudReader cloud;
-    private long lastCloudSample, nextCloudPoll;
+    private long lastCloudSample;
+    private final CloudSchedule cloudSchedule = new CloudSchedule();
+    static void refreshRemote() {
+        MonitorService service = owner;
+        if (remote && service != null) service.cloudSchedule.refresh();
+    }
     private final CurrentDrop remoteDrop = new CurrentDrop(DROP_CONFIRM_MS, CloudReader.MAX_AGE);
     private boolean cloudFault;
     static volatile boolean offlineAfterLow;
@@ -330,6 +335,7 @@ public class MonitorService extends Service implements Runnable {
         while (alive()) {
             TuyaClient c = null;
             try {
+                if (cloud != null && !hasWifiInterface()) throw new java.io.IOException("Нет локального Wi-Fi");
                 if (version.isEmpty() || "auto".equals(version)) {
                     setStatus("Определяю версию протокола…");
                     String v = TuyaClient.detectVersion(ip, devId, key, 4000);
@@ -384,6 +390,7 @@ public class MonitorService extends Service implements Runnable {
                             }
                             if (handleStatus(f.text)) {
                                 protocol = version;
+                                if (remote) cloudSchedule.local();
                                 remote = false;
                                 remoteDrop.clear();
                                 cloudFault = false;
@@ -406,6 +413,8 @@ public class MonitorService extends Service implements Runnable {
                 checkpoint();
                 if (cloud != null && alive()) {
                     protocol = "cloud";
+                    if (remote && lastCloudSample > 0 && telemetry.receivedAt == lastCloudSample && !offlineAlerted)
+                        connected = true;
                     if (!remote) {
                         TelemetrySnapshot previous = telemetry;
                         long wall = System.currentTimeMillis();
@@ -413,25 +422,27 @@ public class MonitorService extends Service implements Runnable {
                                 previous.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), previous.receivedAt),
                                 Prefs.num(this, Prefs.THRESHOLD));
                         remote = true;
+                        setStatus("Tuya · запрашиваю показания…");
+                        cloudSchedule.refresh();
                         currentDrop.clear();
                     }
                     long retryLan = SystemClock.elapsedRealtime() + SCAN_EVERY_MS;
                     do {
                         long tick = SystemClock.elapsedRealtime();
-                        if (tick >= nextCloudPoll) {
-                            nextCloudPoll = tick + 10000;
-                            if (pollCloud()) {
+                        if (cloudSchedule.begin(tick)) {
+                            boolean valid = pollCloud();
+                            if (!alive()) break;
+                            boolean missing = cloudSchedule.result(SystemClock.elapsedRealtime(), valid);
+                            if (valid) {
                                 lastOk = SystemClock.elapsedRealtime() - Math.max(0, System.currentTimeMillis() - lastCloudSample);
                                 if (offlineAlerted) info("Данные Tuya снова поступают", "Connection restored");
                                 offlineAlerted = false;
+                            } else if (missing && !offlineAlerted) {
+                                connected = false;
+                                alert("Нет свежих данных Tuya", "Две проверки без свежего тока. Состояние зарядки неизвестно.",
+                                        "Telemetry unavailable", new JSONObject());
+                                offlineAlerted = true;
                             }
-                        }
-                        if (!alive()) break;
-                        if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= CloudReader.MAX_AGE) {
-                            connected = false;
-                            alert("Нет свежих данных Tuya", "Ток неизвестен. Проверьте станцию, интернет и доступ Tuya.",
-                                    "Telemetry unavailable", new JSONObject());
-                            offlineAlerted = true;
                         }
                         scheduleTick(System.currentTimeMillis());
                         sleep(1000);
@@ -444,8 +455,9 @@ public class MonitorService extends Service implements Runnable {
                     offlineAlerted = true;
                 }
                 scheduleTick(System.currentTimeMillis());
-                if (SystemClock.elapsedRealtime() - lastScan >= SCAN_EVERY_MS && (cloud == null || hasWifiInterface())) {
-                    lastScan = SystemClock.elapsedRealtime(); setStatus("Ищу станцию в локальной сети…");
+                if (SystemClock.elapsedRealtime() - lastScan >= (cloud == null || lastScan == 0 ? SCAN_EVERY_MS : 120000)
+                        && (cloud == null || hasWifiInterface())) {
+                    lastScan = SystemClock.elapsedRealtime(); if (!remote) setStatus("Ищу станцию в локальной сети…");
                     String hit = Discovery.find(devId, key, version, cloud != null); if (!alive()) break;
                     if (hit != null) { String[] parts = hit.split("\\|"); ip = parts[0]; version = parts[1];
                         p.edit().putString(Prefs.IP, ip).putString(Prefs.VERSION, version).apply(); }
@@ -489,6 +501,16 @@ public class MonitorService extends Service implements Runnable {
             if (!alive()) return false;
             long now = System.currentTimeMillis(), at = data.receivedAt;
             double amps = data.number(current, Prefs.num(this, Prefs.CURRENT_SCALE), now);
+            String stateKey = Prefs.str(this, Prefs.DP_STATE);
+            Long stateAt = data.observedAt.get(stateKey);
+            if (stateAt != null && stateAt > Prefs.get(this).getLong("cloud_state_" + stateKey, 0)) {
+                String state = String.valueOf(data.values.get(stateKey));
+                String label = "charing".equals(state) ? "Зарядка" : "finish".equals(state) ? "Завершена"
+                        : "no_connet".equals(state) ? "Автомобиль отключён" : "error".equals(state) ? "Ошибка" : state;
+                History.event(now, "info", "Tuya · " + label, "Время статуса станции " +
+                        new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(stateAt)), "{}");
+                Prefs.get(this).edit().putLong("cloud_state_" + stateKey, stateAt).apply();
+            }
             if (!Double.isFinite(amps) || amps < 0 || at <= lastGoodWall || at < lastCloudSample) {
                 setStatus("Tuya · нет нового замера тока");
                 return false;
@@ -507,7 +529,12 @@ public class MonitorService extends Service implements Runnable {
                 for (String dp : data.values.keySet()) if (data.fresh(dp, now)) fresh.put(dp, data.values.get(dp));
                 History.recordTelemetry(at, fresh, "tuya-cloud");
                 History.maintain(this, now);
-                if (remoteDrop.measure(at, amps, Prefs.num(this, Prefs.THRESHOLD)) == CurrentDrop.Event.LOW_WITH_REPLIES)
+                CurrentDrop.Event event = remoteDrop.measure(at, amps, Prefs.num(this, Prefs.THRESHOLD));
+                if (event == CurrentDrop.Event.FIRST_LOW) {
+                    cloudSchedule.confirm(SystemClock.elapsedRealtime());
+                    info("Tuya · ток ниже порога, проверяю повторно", null);
+                }
+                if (event == CurrentDrop.Event.LOW_WITH_REPLIES)
                     alert("Tuya · ток ниже порога", "Два разных замера ниже порога после зарядки.", "Current dropped", fresh);
             }
             String fault = Prefs.str(this, Prefs.DP_FAULT);
@@ -518,7 +545,6 @@ public class MonitorService extends Service implements Runnable {
             }
             return true;
         } catch (Exception e) {
-            if (e instanceof CloudReader.Failure) nextCloudPoll = SystemClock.elapsedRealtime() + 60000;
             if (alive()) setStatus("Tuya · " + (e instanceof CloudReader.Failure ? e.getMessage() : "ошибка чтения"));
             return false;
         }

@@ -221,7 +221,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
+    @Override protected void onResume() { super.onResume(); MonitorService.refreshRemote(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
     @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("selected_panel", tab); out.putInt("more_sub", moreSub); }
 
@@ -329,6 +329,7 @@ public class MainActivity extends Activity {
         connectionText = tv("", 12, MUTED, false);
         connectionText.setGravity(Gravity.END);
         connectionText.setOnClickListener(view -> {
+            if (MonitorService.remote) { MonitorService.refreshRemote(); toast("Запрос показаний Tuya"); return; }
             if (!MonitorService.running || !MonitorService.observationOnly) return;
             confirm("Разрешить управление?", "После переключения доступны ручные команды и включённые сценарии.",
                     () -> startService(new Intent(this, MonitorService.class).setAction(MonitorService.ACTION_ALLOW_CONTROL)));
@@ -868,15 +869,21 @@ public class MainActivity extends Activity {
         }
         if (!bad && !liveWarning.isEmpty()) detail = liveWarning;
         if (running && MonitorService.remote) {
-            link = "Tuya · только чтение" + (hasReading ? " · " + age / 1000 + " с" : "");
-            if (!fresh) { title = "Нет свежего замера"; detail = MonitorService.lastStatus; }
+            link = "Tuya ↻" + (hasReading ? " · " + (age < 60000 ? age / 1000 + " с" : age / 60000 + " мин") : "");
+            if (!fresh && hasReading && reading.maxAge == CloudReader.MAX_AGE
+                    && MonitorService.lastStatus.startsWith("Tuya · ") && MonitorService.lastStatus.contains("замер ")) {
+                title = "Последний замер";
+                detail = MonitorService.lastStatus + ". Нажми Tuya для обновления.";
+                lost = false; color = GREY;
+                amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+            } else if (!fresh) { title = "Нет свежего замера"; detail = MonitorService.lastStatus; }
             else if (!charging && !bad && state.isEmpty()) title = "Ток ниже порога";
         }
         dot.setBackground(oval(color));
         if (glow != null) glow.setState(color == GREEN ? PULT_CYAN : color == RED ? 0xFFFF5A7A : color == AMBER ? 0xFFFFB36B : 0xFF4E7BFF);
         hTitle.setText(title);
-        connectionText.setText(fresh && MonitorService.observationOnly ? link + " · только чтение" : link);
-        connectionText.setClickable(running && MonitorService.observationOnly);
+        connectionText.setText(fresh && !MonitorService.remote && MonitorService.observationOnly ? link + " · только чтение" : link);
+        connectionText.setClickable(running && (MonitorService.observationOnly || MonitorService.remote));
         connectionText.setTextColor(fresh ? MUTED : color == GREY ? MUTED : color);
         hSub.setText(detail);
         hSub.setTextColor(bad ? RED : AMBER);
@@ -2710,7 +2717,7 @@ public class MainActivity extends Activity {
 
         LinearLayout cloud = card(box);
         cloud.addView(tv("Интернет · Tuya", 16, TXT, true));
-        cloud.addView(tv("Если Wi-Fi недоступен, телефон читает данные через интернет каждые 10 с. Расходуется квота проекта Tuya. Команды и сценарии доступны только локально.", 13, MUTED, false));
+        cloud.addView(tv("Без локальной связи проверяем Tuya при открытии и раз в 10 минут. Для обновления нажмите Tuya на пульте. При падении тока повторим проверку через 10 с. Команды и сценарии доступны только локально.", 13, MUTED, false));
         flagSwitch(cloud, "Резерв через интернет", CloudSettings.ON);
         flagSwitch(cloud, "Западная Европа (выкл. — Центральная)", CloudSettings.WEST);
         EditText client = field(cloud, "Access ID проекта", CloudSettings.ID, InputType.TYPE_CLASS_TEXT);

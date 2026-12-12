@@ -34,6 +34,27 @@ public class CloudReaderTest {
         check(drop.measure(now, 0, 3) == CurrentDrop.Event.FIRST_LOW);
         check(drop.measure(now, 0, 3) == CurrentDrop.Event.NONE);
         check(drop.measure(now+10000, 0, 3) == CurrentDrop.Event.LOW_WITH_REPLIES);
+        CloudSchedule scheduler = new CloudSchedule();
+        int polls = 0;
+        for (long tick=0; tick<86400000; tick+=1000) {
+            if (scheduler.begin(tick)) { polls++; scheduler.result(tick, true); }
+        }
+        check(polls == 144);
+        scheduler = new CloudSchedule();
+        check(scheduler.begin(0));
+        scheduler.refresh();
+        check(!scheduler.begin(9999) && scheduler.begin(10000));
+        check(!scheduler.begin(20000));
+        scheduler.confirm(21000);
+        check(!scheduler.begin(30999) && scheduler.begin(31000));
+        check(!scheduler.result(31100, false));
+        check(!scheduler.begin(41000) && scheduler.begin(41100));
+        check(scheduler.result(41200, false));
+        check(!scheduler.begin(52000));
+        check(!scheduler.result(53000, false));
+        scheduler.local();
+        check(scheduler.begin(54000));
+        check(!scheduler.result(55000, false));
         System.out.println("Cloud tests passed: " + count);
     }
 }
