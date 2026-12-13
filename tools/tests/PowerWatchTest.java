@@ -153,6 +153,19 @@ public class PowerWatchTest {
         }
         check(many.log.size() == PowerWatch.KEEP, "log keeps " + PowerWatch.KEEP);
 
+        // The owner's 30-minute rhythm: polls 30 min apart are not a gap, and the cut is found and confirmed.
+        PowerWatch h = new PowerWatch();
+        long u = t0 + 30*H;
+        check(h.update(u, true, at(u - 2*MIN), true) == NONE, "30-min rhythm: first online");
+        check(h.update(u + 30*MIN, true, at(u + 29*MIN), true) == NONE, "30-min rhythm: online again");
+        check(h.update(u + 60*MIN, false, at(), true) == SUSPECT, "30-min rhythm: offline is a suspicion");
+        check(h.update(u + 64*MIN, false, at(), true) == LOST, "30-min rhythm: confirmed 4 min later");
+        check(!h.current.gap, "30 minutes between polls is not a gap in observation");
+        check(h.update(u + 94*MIN, false, at(), true) == NONE, "still off at the next 30-min poll");
+        check(h.update(u + 124*MIN, true, at(u + 118*MIN), true) == BACK, "back at the 30-min poll after");
+        check(!h.log.get(0).gap && h.log.get(0).precise(), "an outage seen with 30-min polls counts as precise");
+        check(h.update(u + 4*H, true, at(), true) == NONE && h.update(u + 5*H, false, at(), true) == SUSPECT,
+                "after an hour without polls, offline is again only a suspicion");
         System.out.println("Power watch tests passed: " + count);
     }
 

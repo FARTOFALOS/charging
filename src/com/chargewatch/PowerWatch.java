@@ -27,9 +27,9 @@ final class PowerWatch {
     /** A first "offline" is confirmed only after this long, whatever triggers the next poll. */
     static final long CONFIRM_AFTER = 210000;
     /** Observations further apart than this may hide a return and a new outage between them. */
-    static final long GAP = 25 * 60000L;
+    static final long GAP = 45 * 60000L;  // polls are 30 min apart
     /** Windows wider than this are not used for averages. */
-    static final long PRECISE = 20 * 60000L;
+    static final long PRECISE = 35 * 60000L;
     static final long OVERDUE_MIN = 6 * 3600000L;
     static final int KEEP = 50;
 

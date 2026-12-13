@@ -82,6 +82,8 @@ public class MonitorService extends Service implements Runnable {
     static final long OFFLINE_CONFIRM_MS = 240000;
     static volatile boolean offlineAfterLow;
     static volatile boolean observationOnly;
+    /** Wall times of the last cloud poll and of the next scheduled one, for the timer on the screen. */
+    static volatile long cloudPolledAt, cloudNextAt;
     public static volatile String protocol = "";
     public static volatile String lastStatus = "Остановлен";
     public static volatile String lastDps = "";
@@ -456,6 +458,7 @@ public class MonitorService extends Service implements Runnable {
                     do {
                         long tick = SystemClock.elapsedRealtime();
                         if (cloudSchedule.begin(tick)) {
+                            cloudPolledAt = System.currentTimeMillis();
                             boolean valid = pollCloud();
                             if (!alive()) break;
                             boolean missing = cloudSchedule.result(SystemClock.elapsedRealtime(), valid);
@@ -467,12 +470,14 @@ public class MonitorService extends Service implements Runnable {
                             } else if (missing && !cloudAlerted) {
                                 connected = false;
                                 String text = "Две проверки подряд без ответа Tuya. Состояние станции и света неизвестно."
-                                        + " Проверю снова через 10 минут.";
+                                        + " Проверю снова через 30 минут.";
                                 if ("charing".equals(stationState)) alert("Облако Tuya: нет ответа во время зарядки", text, "Cloud not answering");
                                 else notice("Облако Tuya: нет ответа", text);
+                                setStatus("Tuya · нет ответа две проверки подряд · состояние света неизвестно");
                                 cloudAlerted = true;
                             }
                         }
+                        cloudNextAt = System.currentTimeMillis() + Math.max(0, cloudSchedule.next() - SystemClock.elapsedRealtime());
                         scheduleTick(System.currentTimeMillis());
                         sleep(1000);
                     } while (alive() && (SystemClock.elapsedRealtime() < retryLan || !hasWifiInterface()));
@@ -596,6 +601,7 @@ public class MonitorService extends Service implements Runnable {
                             + ". Слежение за светом через облако остановлено. Продлите пробный период IoT Core на platform.tuya.com.",
                             "Tuya cloud trial expired", new JSONObject());
                 }
+                setStatus("Tuya · закончился пробный период облака · свет не отслеживается");
             }
             return false;
         }
@@ -722,6 +728,8 @@ public class MonitorService extends Service implements Runnable {
             } catch (Exception ignored) { } // the log is a refinement only
         }
         savePower();
+        powerMessage = true;
+        try {
         if (e == PowerWatch.Event.LOST) {
             String text = power.lostText(now);
             if (charging) alert("Нет света · зарядка прервана", text, "Power lost", new JSONObject());
@@ -732,11 +740,28 @@ public class MonitorService extends Service implements Runnable {
             if (!afterBoot.isEmpty()) text += " Станция сейчас: " + afterBoot + ".";
             notice("Свет вернулся", text);
         }
+        } finally { powerMessage = false; }
         return e;
+    }
+
+    /** True while the power-cut tracker reports "Нет света" or "Свет вернулся". */
+    private boolean powerMessage;
+
+    /**
+     * Away from home (cloud mode) the owner wants to hear only that the power went off or came back.
+     * Everything else goes to the journal and the status line, without a notification, sound or Telegram.
+     */
+    private boolean journalOnly(String kind, String title, String text, String evidence) {
+        if (!remote || powerMessage) return false;
+        Log.i(TAG, "JOURNAL " + title + " | " + text);
+        lastEvent = time() + "  " + title;
+        History.event(System.currentTimeMillis(), kind, title, text == null ? "" : text, evidence);
+        return true;
     }
 
     /** A quiet notification with text, in the journal and in Telegram, without sound. */
     private void notice(String title, String text) {
+        if (journalOnly("info", title, text, "{}")) return;
         Log.i(TAG, "NOTICE " + title + " | " + text);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "info", title, text, "{}");
@@ -1429,6 +1454,7 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void alert(String title, String text, String phrase, JSONObject evidence) {
+        if (journalOnly("alert", title, text, evidence.toString())) return;
         Log.w(TAG, "ALERT " + title + " | " + text);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "alert", title, text, evidence.toString());
@@ -1453,6 +1479,7 @@ public class MonitorService extends Service implements Runnable {
 
     /** A normal event: quiet notification; spoken in voice mode only (phrase == null means never spoken or forwarded). */
     private void info(String title, String phrase) {
+        if (journalOnly("info", title, "", new JSONObject(dps).toString())) return;
         Log.i(TAG, "EVENT " + title);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "info", title, "", new JSONObject(dps).toString());

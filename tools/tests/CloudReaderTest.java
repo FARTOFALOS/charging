@@ -40,35 +40,41 @@ public class CloudReaderTest {
         for (long tick=0; tick<86400000; tick+=1000) {
             if (scheduler.begin(tick)) { polls++; scheduler.result(tick, true); }
         }
-        check(polls == 144);
+        check(polls == 48);                                            // every 30 minutes
+        long P = CloudSchedule.PERIOD;
+        check(P == 1800000L);
         scheduler = new CloudSchedule();
         check(scheduler.begin(0));
         scheduler.refresh();
         check(!scheduler.begin(9999) && scheduler.begin(10000));
         check(!scheduler.begin(20000));
+        check(scheduler.next() == 10000 + P);
         scheduler.confirm(21000);
         check(!scheduler.begin(30999) && scheduler.begin(31000));
         check(!scheduler.result(31100, false));                       // first failure: one quick retry
         check(!scheduler.begin(41000) && scheduler.begin(41100));
         check(scheduler.result(41200, false));                        // second failure: report once
         check(!scheduler.begin(52000));
-        check(!scheduler.begin(641199) && scheduler.begin(641200));    // then the normal ten minutes
-        check(!scheduler.result(641300, false));                      // no second report for the same gap
-        check(!scheduler.begin(1241299) && scheduler.begin(1241300));
-        check(!scheduler.result(1241350, true));
-        check(!scheduler.begin(1841299) && scheduler.begin(1841300));   // success keeps the ten-minute rhythm
-        check(!scheduler.result(1841400, false));
-        check(scheduler.begin(1851400) && scheduler.result(1851500, false));
+        long t = 41200 + P;
+        check(!scheduler.begin(t - 1) && scheduler.begin(t));          // then the normal 30 minutes
+        check(!scheduler.result(t + 100, false));                     // no second report for the same gap
+        t += 100 + P;
+        check(!scheduler.begin(t - 1) && scheduler.begin(t));
+        check(!scheduler.result(t + 50, true));
+        check(!scheduler.begin(t + P - 1) && scheduler.begin(t + P));  // success keeps the 30-minute rhythm
+        t += P;
+        check(!scheduler.result(t + 100, false));
+        check(scheduler.begin(t + 10100) && scheduler.result(t + 10200, false));
         scheduler.local();
-        check(scheduler.begin(1862000));
-        check(!scheduler.result(1862100, false));
-        // A station that stays down all day costs ~144 polls, not a burst of retries.
+        check(scheduler.begin(t + 20800));
+        check(!scheduler.result(t + 20900, false));
+        // A station that stays down all day costs ~48 polls, not a burst of retries.
         scheduler = new CloudSchedule();
         polls = 0;
         for (long tick=0; tick<86400000; tick+=1000) {
             if (scheduler.begin(tick)) { polls++; scheduler.result(tick, false); }
         }
-        check(polls >= 144 && polls <= 146);
+        check(polls >= 48 && polls <= 50);
         // Idle station: current reported an hour ago still parses, with no current freshness.
         JSONArray idle = new JSONArray().put(dp(105, now-3600000L, 0)).put(dp(101, now-3600000L, "connect"));
         TelemetrySnapshot quiet = CloudReader.snapshot(idle, "105", now);
@@ -87,13 +93,13 @@ public class CloudReaderTest {
         JSONArray cleared = new JSONArray().put(dp(10, now-1000, 0));
         check(!CloudReader.newProblem(CloudReader.snapshot(cleared, "105", now), "10", 0, horizon, null));
         check(CloudReader.newProblem(f, "101", 0, horizon, " Error "));            // owner's error state: trimmed, any case
-        // A confirmation poll comes sooner than the ten minutes, never later.
+        // A confirmation poll comes sooner than the 30 minutes, never later.
         scheduler = new CloudSchedule();
         check(scheduler.begin(0) && !scheduler.result(100, true));
         scheduler.delay(100, 240000);
         check(!scheduler.begin(240099) && scheduler.begin(240100));
-        scheduler.delay(240100, 900000);
-        check(!scheduler.begin(840099) && scheduler.begin(840100));
+        scheduler.delay(240100, 2400000);                               // 40 min is later than the period: ignored
+        check(!scheduler.begin(240100 + P - 1) && scheduler.begin(240100 + P));
         // Online flag: either key, booleans or strings; anything else is unknown.
         check(Boolean.TRUE.equals(CloudReader.online(new JSONObject().put("online", true))));
         check(Boolean.FALSE.equals(CloudReader.online(new JSONObject().put("is_online", "false"))));

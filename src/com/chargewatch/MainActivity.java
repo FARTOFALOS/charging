@@ -140,6 +140,18 @@ public class MainActivity extends Activity {
     private TextView dpTable, chgView, rawView;
     private final Map<String, EditText> fields = new LinkedHashMap<>();
 
+    /** "обновлено 14:20 (12 мин назад) · следующее через 17:42": the last cloud poll and a countdown to the next. */
+    static String cloudTimer(long now) {
+        long at = MonitorService.cloudPolledAt, next = MonitorService.cloudNextAt;
+        if (at <= 0) return "жду первого опроса";
+        long ago = Math.max(0, now - at), left = next - now;
+        String s = "обновлено " + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(at))
+                + (ago < 60000 ? " (только что)" : " (" + ago / 60000 + " мин назад)");
+        if (next > 0 && left > 0) s += String.format(Locale.US, " · следующее через %d:%02d", left / 60000, left / 1000 % 60);
+        else if (next > 0) s += " · опрашиваю…";
+        return s;
+    }
+
     // ------------------------------------------------------------------ lifecycle
 
     @Override
@@ -869,7 +881,7 @@ public class MainActivity extends Activity {
         }
         if (!bad && !liveWarning.isEmpty()) detail = liveWarning;
         if (running && MonitorService.remote) {
-            link = "Tuya ↻" + (hasReading ? " · " + (age < 60000 ? age / 1000 + " с" : age / 60000 + " мин") : "");
+            link = "Tuya ↻ · " + cloudTimer(now);
             if (!fresh && hasReading && reading.maxAge == CloudReader.MAX_AGE
                     && MonitorService.lastStatus.startsWith("Tuya · ") && MonitorService.lastStatus.contains("замер ")) {
                 title = "Последний замер";
@@ -2717,7 +2729,7 @@ public class MainActivity extends Activity {
 
         LinearLayout cloud = card(box);
         cloud.addView(tv("Интернет · Tuya", 16, TXT, true));
-        cloud.addView(tv("Без локальной связи проверяем Tuya при открытии и раз в 10 минут. Для обновления нажмите Tuya на пульте. При падении тока повторим проверку через 10 с. Команды и сценарии доступны только локально.", 13, MUTED, false));
+        cloud.addView(tv("Без локальной связи проверяем Tuya при открытии и раз в 30 минут. Уведомления приходят только о пропаже и появлении света, остальное пишется в журнал. Для обновления нажмите Tuya на пульте. При падении тока повторим проверку через 10 с. Команды и сценарии доступны только локально.", 13, MUTED, false));
         flagSwitch(cloud, "Резерв через интернет", CloudSettings.ON);
         flagSwitch(cloud, "Западная Европа (выкл. — Центральная)", CloudSettings.WEST);
         EditText client = field(cloud, "Access ID проекта", CloudSettings.ID, InputType.TYPE_CLASS_TEXT);
