@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cloud and power-outage tests on Linux or macOS with a JDK. Usage: tools/tests/test-cloud.sh
+# Cloud, power-outage and update tests on Linux or macOS with a JDK. Usage: tools/tests/test-cloud.sh
 set -e
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 out="$repo/build/test-cloud"; json="$repo/build/json-test.jar"
@@ -8,7 +8,8 @@ mkdir -p "$out"
 echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json" | sha256sum -c - >/dev/null
 src="$repo/src/com/chargewatch"
 javac -nowarn --release 8 -encoding UTF-8 -cp "$json" -d "$out" "$src/CloudReader.java" "$src/CloudSchedule.java" \
-  "$src/TelemetrySnapshot.java" "$src/CurrentDrop.java" "$src/PowerWatch.java" \
-  "$repo/tools/tests/CloudReaderTest.java" "$repo/tools/tests/PowerWatchTest.java"
+  "$src/TelemetrySnapshot.java" "$src/CurrentDrop.java" "$src/PowerWatch.java" "$src/UpdateLogic.java" \
+  "$repo/tools/tests/CloudReaderTest.java" "$repo/tools/tests/PowerWatchTest.java" "$repo/tools/tests/UpdaterTest.java"
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.CloudReaderTest
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.PowerWatchTest
+java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.UpdaterTest

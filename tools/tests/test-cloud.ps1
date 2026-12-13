@@ -9,9 +9,11 @@ if (!(Test-Path $json)) {
 }
 if ((Get-FileHash $json).Hash -ne '3CF6CD6892E32E2B4C1C39E0F52F5248A2F5B37646FDFBB79A66B46B618414ED') { throw 'Unexpected org.json jar' }
 $src = Join-Path $repo 'src/com/chargewatch'
-& "$($jdk.FullName)\bin\javac.exe" --release 8 -encoding UTF-8 -cp $json -d $out "$src/CloudReader.java" "$src/CloudSchedule.java" "$src/TelemetrySnapshot.java" "$src/CurrentDrop.java" "$src/PowerWatch.java" "$PSScriptRoot/CloudReaderTest.java" "$PSScriptRoot/PowerWatchTest.java"
+& "$($jdk.FullName)\bin\javac.exe" --release 8 -encoding UTF-8 -cp $json -d $out "$src/CloudReader.java" "$src/CloudSchedule.java" "$src/TelemetrySnapshot.java" "$src/CurrentDrop.java" "$src/PowerWatch.java" "$src/UpdateLogic.java" "$PSScriptRoot/CloudReaderTest.java" "$PSScriptRoot/PowerWatchTest.java" "$PSScriptRoot/UpdaterTest.java"
 if ($LASTEXITCODE) { throw 'Cloud test compilation failed' }
 & "$($jdk.FullName)\bin\java.exe" -cp "$out;$json" com.chargewatch.CloudReaderTest
 if ($LASTEXITCODE) { throw 'Cloud tests failed' }
 & "$($jdk.FullName)\bin\java.exe" -cp "$out;$json" com.chargewatch.PowerWatchTest
 if ($LASTEXITCODE) { throw 'Power watch tests failed' }
+& "$($jdk.FullName)\bin\java.exe" -cp "$out;$json" com.chargewatch.UpdaterTest
+if ($LASTEXITCODE) { throw 'Update tests failed' }

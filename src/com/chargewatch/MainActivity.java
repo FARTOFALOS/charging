@@ -221,8 +221,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); MonitorService.refreshRemote(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
-    @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); }
+    @Override protected void onResume() { super.onResume(); MonitorService.refreshRemote(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); Updater.onResume(this); }
+    @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); Updater.onPause(this); }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("selected_panel", tab); out.putInt("more_sub", moreSub); }
 
     @Override public void onBackPressed() {
@@ -2852,6 +2852,17 @@ public class MainActivity extends Activity {
             }
         });
         box.addView(clear, lp(-1, dp(48), 0, 0, 0, 10));
+
+        LinearLayout c7 = card(box);
+        c7.addView(tv("Обновление приложения", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
+        c7.addView(tv("Установлена сборка " + Updater.installedVersion(this) + ". При открытии приложение не чаще раза в 6 часов "
+                + "проверяет релиз на GitHub. Ставится только сборка, подписанная тем же ключом, и Android всегда спрашивает подтверждение.",
+                12, MUTED, false));
+        Button update = pill("Проверить обновление", CARD2, TXT);
+        TextView updateStatus = tv(Updater.lastCheckText(this), 13, MUTED, false);
+        update.setOnClickListener(v -> Updater.checkNow(this, updateStatus));
+        c7.addView(update, lp(-1, dp(46), 0, 10, 0, 0));
+        c7.addView(updateStatus, lp(-1, -2, 0, 8, 0, 0));
         box.addView(tv("github.com/FARTOFALOS/charging", 12, MUTED, false));
     }
 
