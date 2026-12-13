@@ -4,6 +4,7 @@
 
 - [Резюме для Codex](CODEX-HANDOFF.md)
 - [Кто запускает климат на парковке](research/parked-climate-trigger.md)
+- [Карта блоков](research/vehicle-modules-map.md)
 - [Адаптеры и разъём](research/adapter-shortlist.md)
 
 Секреты, VIN и токены в репозиторий не кладутся.
