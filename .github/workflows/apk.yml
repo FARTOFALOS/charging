@@ -1,0 +1,75 @@
+name: APK
+
+# Builds and tests the app on every push and keeps the APK as a run artifact.
+#
+# Signing: four repository secrets hold the key that signed the copy already on the phone, so every build
+# installs over it:
+#   ANDROID_KEYSTORE_BASE64   base64 of the keystore file (laptop: C:\Users\Admin\android-build\debug.keystore)
+#   ANDROID_KEYSTORE_PASSWORD store password (build.ps1 uses "android")
+#   ANDROID_KEY_ALIAS         key alias (build.ps1 uses "debug")
+#   ANDROID_KEY_PASSWORD      key password (build.ps1 uses "android")
+# Without them the artifact gets a throwaway key (it will not install over the phone's copy) and no release
+# is published. With them, a push to main or to the release branch also publishes a GitHub Release
+# "build-N" with ChargeWatch.apk, which the app's update check offers to install.
+on:
+  push:
+    branches: [main, 'claude/**', 'codex/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # only used by the release step, and only when the signing secrets exist
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK parts
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+      - name: Tests
+        run: |
+          sh tools/tests/test-cloud.sh
+          mkdir -p build/test-logic
+          javac -nowarn --release 8 -encoding UTF-8 -d build/test-logic src/com/chargewatch/ChargeLogic.java \
+            src/com/chargewatch/ChargerCapabilities.java src/com/chargewatch/CurrentDrop.java tools/tests/ChargeLogicTest.java
+          java -cp build/test-logic com.chargewatch.ChargeLogicTest
+      - name: Build
+        id: build
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export KEYSTORE="$RUNNER_TEMP/release.keystore"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            unset KEYSTORE_PASS KEY_ALIAS KEY_PASS
+            echo "::warning::No signing secrets: throwaway key, will not install over the phone's copy, no release."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          sh tools/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChargeWatch-apk
+          path: build/ChargeWatch.apk
+          retention-days: 30
+      - name: Release
+        if: steps.build.outputs.signed == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/cloud-power-outages')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          gh release create "$TAG" build/ChargeWatch.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Tesla Cat $TAG" --notes "Сборка $TAG из ${GITHUB_REF_NAME} ($GITHUB_SHA). Ставится поверх, если подписана тем же ключом."
+          echo "APK: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/ChargeWatch.apk" >> "$GITHUB_STEP_SUMMARY"

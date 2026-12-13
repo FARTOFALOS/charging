@@ -11,6 +11,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class CloudSettings {
     static final String ID = "cloud_id", SECRET = "cloud_secret_enc", WEST = "cloud_west", ON = "cloud_on";
+    /** «Управление через облако»: manual commands through Tuya when the LAN is unavailable. Off unless the owner turns it on. */
+    static final String CONTROL = "cloud_control";
     private static final String ALIAS = "tesla-cat-tuya-v1";
 
     private static synchronized SecretKey key() throws Exception {
