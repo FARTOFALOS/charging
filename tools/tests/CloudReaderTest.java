@@ -51,10 +51,16 @@ public class CloudReaderTest {
         check(!scheduler.begin(41000) && scheduler.begin(41100));
         check(scheduler.result(41200, false));
         check(!scheduler.begin(52000));
-        check(!scheduler.result(53000, false));
+        check(!scheduler.begin(71199) && scheduler.begin(71200));
+        check(!scheduler.result(71300, false));
+        check(!scheduler.begin(131299) && scheduler.begin(131300));
+        check(!scheduler.result(131350, true));
+        check(!scheduler.begin(731299) && scheduler.begin(731300));
+        check(!scheduler.result(731400, false));
+        check(scheduler.begin(741400) && scheduler.result(741500, false));
         scheduler.local();
-        check(scheduler.begin(54000));
-        check(!scheduler.result(55000, false));
+        check(scheduler.begin(752000));
+        check(!scheduler.result(752100, false));
         System.out.println("Cloud tests passed: " + count);
     }
 }
