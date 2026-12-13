@@ -47,20 +47,44 @@ public class CloudReaderTest {
         check(!scheduler.begin(20000));
         scheduler.confirm(21000);
         check(!scheduler.begin(30999) && scheduler.begin(31000));
-        check(!scheduler.result(31100, false));
+        check(!scheduler.result(31100, false));                       // first failure: one quick retry
         check(!scheduler.begin(41000) && scheduler.begin(41100));
-        check(scheduler.result(41200, false));
+        check(scheduler.result(41200, false));                        // second failure: report once
         check(!scheduler.begin(52000));
-        check(!scheduler.begin(71199) && scheduler.begin(71200));
-        check(!scheduler.result(71300, false));
-        check(!scheduler.begin(131299) && scheduler.begin(131300));
-        check(!scheduler.result(131350, true));
-        check(!scheduler.begin(731299) && scheduler.begin(731300));
-        check(!scheduler.result(731400, false));
-        check(scheduler.begin(741400) && scheduler.result(741500, false));
+        check(!scheduler.begin(641199) && scheduler.begin(641200));    // then the normal ten minutes
+        check(!scheduler.result(641300, false));                      // no second report for the same gap
+        check(!scheduler.begin(1241299) && scheduler.begin(1241300));
+        check(!scheduler.result(1241350, true));
+        check(!scheduler.begin(1841299) && scheduler.begin(1841300));   // success keeps the ten-minute rhythm
+        check(!scheduler.result(1841400, false));
+        check(scheduler.begin(1851400) && scheduler.result(1851500, false));
         scheduler.local();
-        check(scheduler.begin(752000));
-        check(!scheduler.result(752100, false));
+        check(scheduler.begin(1862000));
+        check(!scheduler.result(1862100, false));
+        // A station that stays down all day costs ~144 polls, not a burst of retries.
+        scheduler = new CloudSchedule();
+        polls = 0;
+        for (long tick=0; tick<86400000; tick+=1000) {
+            if (scheduler.begin(tick)) { polls++; scheduler.result(tick, false); }
+        }
+        check(polls >= 144 && polls <= 146);
+        // Idle station: current reported an hour ago still parses, with no current freshness.
+        JSONArray idle = new JSONArray().put(dp(105, now-3600000L, 0)).put(dp(101, now-3600000L, "connect"));
+        TelemetrySnapshot quiet = CloudReader.snapshot(idle, "105", now);
+        check(quiet.receivedAt == now-3600000L && Double.isNaN(quiet.number("105", 10, now)));
+        check(CloudReader.snapshot(new JSONArray(), "105", now).receivedAt == 0);
+        // A fault reported 5 minutes ago is still news if we have not seen it.
+        JSONArray faulty = new JSONArray().put(dp(10, now-300000, 4)).put(dp(101, now-300000, "error"));
+        TelemetrySnapshot f = CloudReader.snapshot(faulty, "105", now);
+        long horizon = now - 6*3600000L;
+        check(CloudReader.newProblem(f, "10", 0, horizon, null));
+        check(!CloudReader.newProblem(f, "10", now-300000, horizon, null));       // already seen
+        check(CloudReader.newProblem(f, "101", 0, horizon, "error"));
+        check(!CloudReader.newProblem(f, "101", 0, horizon, "charing"));
+        JSONArray old = new JSONArray().put(dp(10, now-7*3600000L, 4));
+        check(!CloudReader.newProblem(CloudReader.snapshot(old, "105", now), "10", 0, horizon, null)); // days-old fault on first start
+        JSONArray cleared = new JSONArray().put(dp(10, now-1000, 0));
+        check(!CloudReader.newProblem(CloudReader.snapshot(cleared, "105", now), "10", 0, horizon, null));
         System.out.println("Cloud tests passed: " + count);
     }
 }

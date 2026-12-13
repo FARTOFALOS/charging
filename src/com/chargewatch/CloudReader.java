@@ -12,7 +12,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Tuya personal project, fixed hosts, GET only. Never log tokens or response bodies. */
 final class CloudReader {
-    private final String id, secret, host, path;
+    private final String id, secret, host, path, devicePath;
     private String token = "";
     private long renew;
     static final long MAX_AGE = 60000;
@@ -24,6 +24,7 @@ final class CloudReader {
         this.secret = secret;
         host = west ? "https://openapi-weaz.tuyaeu.com" : "https://openapi.tuyaeu.com";
         path = "/v2.0/cloud/thing/" + device + "/shadow/properties";
+        devicePath = "/v1.0/devices/" + device;
     }
 
     static String sign(String id, String token, String time, String nonce, String path, String secret) throws Exception {
@@ -74,16 +75,42 @@ final class CloudReader {
         } finally { c.disconnect(); }
     }
 
-    TelemetrySnapshot read(String current) throws Exception {
+    /** One cloud poll: the station's online flag, then (unless it is offline) its last reported properties. */
+    static final class Reading {
+        final Boolean online;          // null when Tuya did not say
+        final TelemetrySnapshot data;  // null when the station is offline
+        Reading(Boolean online, TelemetrySnapshot data) { this.online = online; this.data = data; }
+    }
+
+    private void token() throws Exception {
         if (System.currentTimeMillis() >= renew) {
             JSONObject grant = get("/v1.0/token?grant_type=1", "");
             token = grant.getString("access_token");
             renew = System.currentTimeMillis() + Math.max(0, grant.optLong("expire_time", 3600) - 90) * 1000;
         }
+    }
+
+    Reading poll(String current) throws Exception {
+        token();
+        JSONObject device = get(devicePath, token);
+        Boolean online = device.has("online") ? device.optBoolean("online") : null;
+        if (Boolean.FALSE.equals(online)) return new Reading(false, null);
+        return new Reading(online, snapshot(get(path, token).getJSONArray("properties"), current, System.currentTimeMillis()));
+    }
+
+    TelemetrySnapshot read(String current) throws Exception {
+        token();
         return parse(get(path, token).getJSONArray("properties"), current, System.currentTimeMillis());
     }
 
     static TelemetrySnapshot parse(JSONArray properties, String current, long now) throws Exception {
+        TelemetrySnapshot s = snapshot(properties, current, now);
+        if (s.receivedAt == 0) throw new Failure("Нет замера тока DP " + current);
+        return s;
+    }
+
+    /** Like parse, but a missing current reading leaves receivedAt at 0 instead of failing. */
+    static TelemetrySnapshot snapshot(JSONArray properties, String current, long now) throws Exception {
         Map<String,Object> values = new TreeMap<>();
         Map<String,Long> times = new TreeMap<>();
         for (int i = 0; i < properties.length(); i++) {
@@ -94,7 +121,19 @@ final class CloudReader {
             values.put(dp, p.get("value"));
             times.put(dp, at);
         }
-        if (!times.containsKey(current)) throw new Failure("Нет замера тока DP " + current);
-        return new TelemetrySnapshot(times.get(current), values, times, MAX_AGE);
+        return new TelemetrySnapshot(times.getOrDefault(current, 0L), values, times, MAX_AGE);
+    }
+
+    /**
+     * Station-reported event that is new since {@code seen}: a non-zero fault bitmap or the error state.
+     * Judged by the report's own time, not by freshness, because polls are minutes apart. Reports older
+     * than {@code oldest} are ignored so a fault from days ago does not alarm on first start.
+     */
+    static boolean newProblem(TelemetrySnapshot s, String dp, long seen, long oldest, String errorState) {
+        Long at = s.observedAt.get(dp);
+        Object v = s.values.get(dp);
+        if (at == null || v == null || at <= seen || at < oldest) return false;
+        if (errorState != null) return errorState.equals(String.valueOf(v));
+        return v instanceof Number ? ((Number) v).longValue() != 0 : !"0".equals(String.valueOf(v));
     }
 }
