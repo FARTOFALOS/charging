@@ -17,8 +17,17 @@ import java.util.*;
  */
 final class PowerWatch {
     static final long TUYA_OFFLINE_MIN = 90000, TUYA_OFFLINE_MAX = 225000;
-    /** Power on -> station booted, on Wi-Fi and shown online in Tuya. */
-    static final long BOOT_DELAY = 180000;
+    /**
+     * Latest the station can have died before Tuya calls it offline. The 90 s minimum counts from its last
+     * heartbeat, and an idle station can die up to a heartbeat (60 s) after that, so only 30 s is certain.
+     */
+    static final long LOST_MARGIN = 30000;
+    /** Power on -> modem and station booted, on Wi-Fi and shown online in Tuya (the modem may reboot too). */
+    static final long BOOT_DELAY = 300000;
+    /** A first "offline" is confirmed only after this long, whatever triggers the next poll. */
+    static final long CONFIRM_AFTER = 210000;
+    /** Observations further apart than this may hide a return and a new outage between them. */
+    static final long GAP = 25 * 60000L;
     /** Windows wider than this are not used for averages. */
     static final long PRECISE = 20 * 60000L;
     static final long OVERDUE_MIN = 6 * 3600000L;
@@ -29,20 +38,20 @@ final class PowerWatch {
     static final class Outage {
         long lostFrom, lostTo, backFrom, backTo; // lostFrom 0 = not known; back* 0 = still out
         int restart = -1;                        // Tuya log "device restart": -1 not read, 0 none, 1 seen
-        boolean overdueSent;
+        boolean overdueSent, gap;                // gap: we stopped observing mid-outage, so it may be several
         long lostAt() { return lostFrom == 0 ? lostTo : (lostFrom + lostTo) / 2; }
         long backAt() { return (backFrom + backTo) / 2; }
         boolean done() { return backTo > 0; }
         long duration() { return done() ? Math.max(0, backAt() - lostAt()) : 0; }
-        boolean precise() { return lostFrom > 0 && lostTo - lostFrom <= PRECISE && backTo - backFrom <= PRECISE; }
+        boolean precise() { return !gap && lostFrom > 0 && lostTo - lostFrom <= PRECISE && backTo - backFrom <= PRECISE; }
         JSONObject json() throws Exception {
             return new JSONObject().put("lf", lostFrom).put("lt", lostTo).put("bf", backFrom).put("bt", backTo)
-                    .put("rs", restart).put("od", overdueSent);
+                    .put("rs", restart).put("od", overdueSent).put("gap", gap);
         }
         static Outage of(JSONObject o) {
             Outage x = new Outage();
             x.lostFrom = o.optLong("lf"); x.lostTo = o.optLong("lt"); x.backFrom = o.optLong("bf"); x.backTo = o.optLong("bt");
-            x.restart = o.optInt("rs", -1); x.overdueSent = o.optBoolean("od");
+            x.restart = o.optInt("rs", -1); x.overdueSent = o.optBoolean("od"); x.gap = o.optBoolean("gap");
             return x;
         }
     }
@@ -51,6 +60,7 @@ final class PowerWatch {
     long lastOnline;    // newest time the station is known to have been alive
     long suspectAt;     // poll that first saw it offline
     long lastOffline;   // newest poll that saw it offline
+    long lastSeen;      // newest observation of any kind
     Outage current;     // ongoing outage
     final List<Outage> log = new ArrayList<>(); // finished outages, oldest first
 
@@ -59,6 +69,9 @@ final class PowerWatch {
      * {@code cloud}: true for a Tuya Cloud answer (online lags reality), false for a LAN frame (exact).
      */
     Event update(long now, boolean online, Collection<Long> reports, boolean cloud) {
+        boolean gap = lastSeen > 0 && now - lastSeen > GAP;
+        lastSeen = Math.max(lastSeen, now);
+        if (gap && current != null) current.gap = true;
         if (online) {
             long alive = cloud ? now - TUYA_OFFLINE_MAX : now;
             for (Long r : reports) if (r != null && r <= now && r > alive) alive = r;
@@ -82,10 +95,12 @@ final class PowerWatch {
         }
         lastOffline = now;
         if (state == -1) return Event.NONE;
-        if (state != -2) { state = -2; suspectAt = now; return Event.SUSPECT; }
+        // A suspicion from before a gap in observation may belong to an outage that has since ended.
+        if (state != -2 || gap) { state = -2; suspectAt = now; return Event.SUSPECT; }
+        if (now - suspectAt < CONFIRM_AFTER) return Event.NONE;
         Outage o = new Outage();
         o.lostFrom = lastOnline;
-        o.lostTo = Math.max(lastOnline, suspectAt - TUYA_OFFLINE_MIN);
+        o.lostTo = Math.max(lastOnline, suspectAt - LOST_MARGIN);
         current = o;
         state = -1;
         return Event.LOST;
@@ -107,7 +122,7 @@ final class PowerWatch {
             if (e[0] == 9 && e[1] > o.lostFrom && e[1] <= backEnd) restart = true;
         }
         if (offline > 0) { // went silent 90-225 s before Tuya called it offline
-            long from = Math.max(o.lostFrom, offline - TUYA_OFFLINE_MAX), to = Math.min(o.lostTo, offline - TUYA_OFFLINE_MIN);
+            long from = Math.max(o.lostFrom, offline - TUYA_OFFLINE_MAX), to = Math.min(o.lostTo, offline - LOST_MARGIN);
             if (from <= to) { o.lostFrom = from; o.lostTo = to; }
         }
         if (online != Long.MAX_VALUE && o.done()) { // reconnects within seconds of booting
@@ -121,7 +136,7 @@ final class PowerWatch {
     boolean overdue(long now) {
         if (current == null || current.overdueSent) return false;
         long limit = Math.max(OVERDUE_MIN, 2 * typicalOutage());
-        if (now - current.lostAt() < limit) return false;
+        if (now - current.lostTo < limit) return false;
         current.overdueSent = true;
         return true;
     }
@@ -169,7 +184,8 @@ final class PowerWatch {
     String backText(long now) {
         Outage o = log.get(log.size() - 1);
         StringBuilder s = new StringBuilder(window("Свет вернулся", o.backFrom, o.backTo, now)).append('.');
-        if (o.lostFrom > 0) s.append(" Без света ").append(dur(o.duration())).append('.');
+        if (o.lostFrom > 0 && !o.gap) s.append(" Без света ").append(dur(o.duration())).append('.');
+        else if (o.gap) s.append(" Были перерывы в проверках, поэтому длительность неточная: свет мог появляться и пропадать снова.");
         if (o.restart == 1) s.append(" По журналу Tuya станция перезагружалась, значит, пропадало питание.");
         long typical = typicalUptime();
         if (typical > 0) s.append(" Обычно свет держится ").append(dur(typical))
@@ -178,19 +194,26 @@ final class PowerWatch {
     }
 
     String overdueText(long now) {
-        return "Станции нет в сети уже " + dur(now - current.lostAt()) + ". Если свет уже есть, возможно, модем Huawei "
+        return "Станции нет в сети уже " + dur(now - current.lostTo) + ". Если свет уже есть, возможно, модем Huawei "
                 + "разрядился или уснул: его может понадобиться включить кнопкой.";
     }
 
     static String window(String what, long from, long to, long now) {
-        return to - from <= 3 * 60000 ? what + " около " + hm(to, now) : what + " между " + hm(from, now) + " и " + hm(to, now);
+        if (to - from <= 3 * 60000) return what + " около " + hm(to, now);
+        boolean dated = !sameDay(from, now) || !sameDay(to, now);  // both ends dated, or neither
+        return what + " между " + hm(from, dated) + " и " + hm(to, dated);
+    }
+
+    static boolean sameDay(long a, long b) {
+        SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.US);
+        return day.format(new Date(a)).equals(day.format(new Date(b)));
     }
 
     /** HH:mm, with the date when it is not the same day as {@code now}. */
-    static String hm(long t, long now) {
-        SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.US);
-        boolean today = day.format(new Date(t)).equals(day.format(new Date(now)));
-        return new SimpleDateFormat(today ? "HH:mm" : "dd.MM HH:mm", Locale.US).format(new Date(t));
+    static String hm(long t, long now) { return hm(t, !sameDay(t, now)); }
+
+    static String hm(long t, boolean dated) {
+        return new SimpleDateFormat(dated ? "dd.MM HH:mm" : "HH:mm", Locale.US).format(new Date(t));
     }
 
     static String dur(long ms) {
@@ -202,7 +225,7 @@ final class PowerWatch {
         try {
             JSONArray a = new JSONArray();
             for (Outage o : log) a.put(o.json());
-            return new JSONObject().put("s", state).put("on", lastOnline).put("su", suspectAt).put("off", lastOffline)
+            return new JSONObject().put("s", state).put("on", lastOnline).put("su", suspectAt).put("off", lastOffline).put("seen", lastSeen)
                     .put("cur", current == null ? JSONObject.NULL : current.json()).put("log", a).toString();
         } catch (Exception e) { return ""; }
     }
@@ -212,7 +235,7 @@ final class PowerWatch {
         if (json == null || json.isEmpty()) return w;
         try {
             JSONObject o = new JSONObject(json);
-            w.state = o.optInt("s"); w.lastOnline = o.optLong("on"); w.suspectAt = o.optLong("su"); w.lastOffline = o.optLong("off");
+            w.state = o.optInt("s"); w.lastOnline = o.optLong("on"); w.suspectAt = o.optLong("su"); w.lastOffline = o.optLong("off"); w.lastSeen = o.optLong("seen");
             JSONObject cur = o.optJSONObject("cur");
             if (cur != null) w.current = Outage.of(cur);
             JSONArray a = o.optJSONArray("log");

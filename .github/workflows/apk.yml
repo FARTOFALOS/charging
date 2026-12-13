@@ -1,0 +1,49 @@
+name: APK
+
+# Builds the app on every push and keeps the APK as a run artifact (open the run, then "ChargeWatch-apk").
+# To install over the copy built on the laptop, add the laptop's debug.keystore once as the repository
+# secret KEYSTORE_B64 (base64 of the file). Without it each build has a new throwaway key.
+on:
+  push:
+    branches: [main, 'claude/**', 'codex/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK parts
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+      - name: Tests
+        run: |
+          sh tools/tests/test-cloud.sh
+          mkdir -p build/test-logic
+          javac -nowarn --release 8 -encoding UTF-8 -d build/test-logic src/com/chargewatch/ChargeLogic.java \
+            src/com/chargewatch/ChargerCapabilities.java src/com/chargewatch/CurrentDrop.java tools/tests/ChargeLogicTest.java
+          java -cp build/test-logic com.chargewatch.ChargeLogicTest
+      - name: Build
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export KEYSTORE="$RUNNER_TEMP/release.keystore"
+          else
+            echo "::warning::No KEYSTORE_B64 secret: this APK has a throwaway key and will not install over the laptop build."
+          fi
+          sh tools/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChargeWatch-apk
+          path: build/ChargeWatch.apk
+          retention-days: 30

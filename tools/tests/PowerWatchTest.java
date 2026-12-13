@@ -36,8 +36,8 @@ public class PowerWatchTest {
         check(w.update(t0 + 44*MIN, false, at(), true) == LOST, "confirmed at 12:44");
         PowerWatch.Outage o = w.current;
         check(o.lostFrom == t0 + 34*MIN - PowerWatch.TUYA_OFFLINE_MAX, "loss not before the last proof of life");
-        check(o.lostTo == t0 + 40*MIN - PowerWatch.TUYA_OFFLINE_MIN, "loss at least 90 s before Tuya said offline");
-        check(w.lostText(t0 + 44*MIN).contains("между 12:30 и 12:38"), w.lostText(t0 + 44*MIN));
+        check(o.lostTo == t0 + 40*MIN - PowerWatch.LOST_MARGIN, "loss at least 30 s before Tuya said offline");
+        check(w.lostText(t0 + 44*MIN).contains("между 12:30 и 12:39"), w.lostText(t0 + 44*MIN));
         check(w.update(t0 + 54*MIN, false, at(), true) == NONE, "no repeat while out");
 
         // Offline polls until 14:24; power back ~14:28, first report 14:29:30, poll at 14:34.
@@ -47,18 +47,18 @@ public class PowerWatchTest {
         PowerWatch.Outage done = w.log.get(0);
         check(done.backTo == report, "back no later than the first new report");
         check(done.backFrom == t0 + 2*H + 24*MIN - PowerWatch.BOOT_DELAY, "back no earlier than boot time before the last offline poll");
-        check(w.backText(t0 + 3*H).startsWith("Свет вернулся между 14:21 и 14:29"), w.backText(t0 + 3*H));
+        check(w.backText(t0 + 3*H).startsWith("Свет вернулся между 14:19 и 14:29"), w.backText(t0 + 3*H));
 
         // Tuya's device log narrows both windows and shows a restart.
         w.refine(done, log(new long[] {2, t0 + 38*MIN}, new long[] {9, t0 + 2*H + 28*MIN + 50*S},
                 new long[] {1, t0 + 2*H + 29*MIN}, new long[] {1, t0 + 10*MIN}));
-        check(done.lostFrom == t0 + 38*MIN - PowerWatch.TUYA_OFFLINE_MAX && done.lostTo == t0 + 38*MIN - PowerWatch.TUYA_OFFLINE_MIN,
+        check(done.lostFrom == t0 + 38*MIN - PowerWatch.TUYA_OFFLINE_MAX && done.lostTo == t0 + 38*MIN - PowerWatch.LOST_MARGIN,
                 "offline event narrows the loss to 90-225 s before it");
         check(done.backTo == t0 + 2*H + 29*MIN && done.backFrom == t0 + 2*H + 29*MIN - PowerWatch.BOOT_DELAY, "online event narrows the return");
         check(done.restart == 1 && w.backText(t0 + 3*H).contains("перезагружалась"), w.backText(t0 + 3*H));
         check(done.precise(), "narrowed outage counts for averages");
         long d = done.duration();
-        check(d > 1*H + 50*MIN && d < 1*H + 56*MIN, "duration about 1 h 53 min: " + d);
+        check(d > 1*H + 49*MIN && d < 1*H + 55*MIN, "duration about 1 h 52 min: " + d);
         PowerWatch.Outage copy = PowerWatch.Outage.of(jsonOf(done));
         w.refine(copy, log(new long[] {2, t0 - 5*H}, new long[] {1, t0 + 5*H}));
         check(copy.lostTo == done.lostTo && copy.backTo == done.backTo && copy.restart == 0, "events outside the outage are ignored");
@@ -70,8 +70,8 @@ public class PowerWatchTest {
             t += 5*H;
             check(w.update(t - 10*MIN, true, at(), true) == NONE, "online before outage " + i);
             check(w.update(t - 5*MIN, false, at(), true) == SUSPECT && w.update(t, false, at(), true) == LOST, "outage " + i);
+            for (long q = t + 10*MIN; q <= t + 50*MIN; q += 10*MIN) check(w.update(q, false, at(), true) == NONE, "still out " + i);
             t += H;
-            check(w.update(t - 10*MIN, false, at(), true) == NONE, "still out " + i);
             check(w.update(t, true, at(), false) == BACK, "LAN return " + i);
             check(w.log.get(w.log.size() - 1).backTo == t, "LAN return is exact at the top");
         }
@@ -110,10 +110,40 @@ public class PowerWatchTest {
         long[] lens = {60, 62, 64, 600};  // one 10 h outage must not drag the typical length
         for (long len : lens) {
             med.update(m, true, at(), false); med.update(m + MIN, false, at(), true); med.update(m + 5*MIN, false, at(), true);
-            m += len*MIN; med.update(m - 5*MIN, false, at(), true); med.update(m, true, at(), false); m += 5*H;
+            for (long q = m + 15*MIN; q < m + len*MIN; q += 10*MIN) med.update(q, false, at(), true);
+            m += len*MIN; med.update(m, true, at(), false); m += 5*H;
         }
         long typ = med.typicalOutage();
         check(typ > 55*MIN && typ < 70*MIN, "median ignores one long outage: " + typ);
+
+        // A poll right after the first "offline" (screen opened) does not confirm it early.
+        PowerWatch early = new PowerWatch();
+        early.update(t0, true, at(), true);
+        check(early.update(t0 + 10*MIN, false, at(), true) == SUSPECT, "suspect");
+        check(early.update(t0 + 10*MIN + 15*S, false, at(), true) == NONE && early.state == -2, "15 s later is still a suspicion");
+        check(early.update(t0 + 14*MIN, false, at(), true) == LOST, "confirmed after 4 min");
+
+        // A gap in observation: an old suspicion starts over; an outage spanning a gap is flagged.
+        PowerWatch g = new PowerWatch();
+        g.update(t0, true, at(), true);
+        check(g.update(t0 + 10*MIN, false, at(), true) == SUSPECT, "suspect before the gap");
+        check(g.update(t0 + 4*H, false, at(), true) == SUSPECT, "after a 4 h gap the suspicion starts over");
+        check(g.update(t0 + 4*H + 4*MIN, false, at(), true) == LOST && g.current.lostFrom == t0 - PowerWatch.TUYA_OFFLINE_MAX, "honest wide window");
+        g.update(t0 + 9*H, false, at(), true);
+        check(g.update(t0 + 9*H + 10*MIN, true, at(), true) == BACK, "back after another gap");
+        check(g.log.get(0).gap && !g.log.get(0).precise() && g.backText(t0 + 10*H).contains("неточная"), g.backText(t0 + 10*H));
+
+        // Overdue counts from the latest possible loss time, not the middle of a wide window.
+        PowerWatch od = new PowerWatch();
+        od.update(t0, true, at(), true); od.update(t0 + 2*H, false, at(), true);
+        check(od.update(t0 + 2*H + 4*MIN, false, at(), true) == LOST, "lost after a 2 h silence");
+        check(!od.overdue(t0 + 2*H + 4*MIN), "not overdue at once");
+
+        // A window over two days shows the date on both ends.
+        check(PowerWatch.window("Свет пропал", t0 - 26*H, t0 - 25*H, t0).matches("Свет пропал между \\d\\d\\.12 \\d\\d:\\d\\d и \\d\\d\\.12 .*"),
+                PowerWatch.window("Свет пропал", t0 - 26*H, t0 - 25*H, t0));
+        check(PowerWatch.window("Свет пропал", t0 - 25*H, t0 - H, t0).contains("12.12") && PowerWatch.window("x", t0 - 25*H, t0 - H, t0).contains("13.12"),
+                "mixed days date both ends");
 
         // Log is bounded.
         PowerWatch many = new PowerWatch(); long x = t0;

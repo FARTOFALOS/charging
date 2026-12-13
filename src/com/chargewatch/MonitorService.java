@@ -334,7 +334,7 @@ public class MonitorService extends Service implements Runnable {
         String ip = p.getString(Prefs.IP, "").trim(), devId = p.getString(Prefs.DEV_ID, "").trim();
         String key = p.getString(Prefs.KEY, ""), version = p.getString(Prefs.VERSION, "auto").trim();
         long lastOk = SystemClock.elapsedRealtime(), lastScan = 0;
-        boolean offlineAlerted = false; restoreSession();
+        boolean offlineAlerted = false, cloudAlerted = false; restoreSession();
         power = PowerWatch.load(p.getString(POWER_WATCH, ""));
         if (Prefs.flag(this, CloudSettings.ON)) {
             try {
@@ -404,7 +404,7 @@ public class MonitorService extends Service implements Runnable {
                                 remote = false;
                                 remoteDrop.clear();
                                 stationState = String.valueOf(telemetry.values.get(Prefs.str(this, Prefs.DP_STATE)));
-                                powerObserved(System.currentTimeMillis(), true, Collections.<Long>emptyList(), false);
+                                powerObserved(System.currentTimeMillis(), true, Collections.<Long>emptyList(), false, "");
                                 lastOk = SystemClock.elapsedRealtime();
                                 if (offlineAlerted) { info("Связь со станцией восстановлена", "Connection restored"); offlineAlerted = false; }
                             }
@@ -434,7 +434,8 @@ public class MonitorService extends Service implements Runnable {
                                 Prefs.num(this, Prefs.THRESHOLD));
                         // Lost the LAN while charging, still on home Wi-Fi: most likely a power cut at home.
                         // Alarm now, as without the cloud; Tuya would only notice in 2-4 minutes.
-                        if (!offlineAlerted && (wasCharging || "charing".equals(stationState)) && hasWifiInterface()) {
+                        // The home gateway answering proves the phone is still at home: the modem runs on its battery.
+                        if (!offlineAlerted && (wasCharging || "charing".equals(stationState)) && homeGatewayAnswers()) {
                             reportLinkLost(lastOk);
                             offlineAlerted = true;
                         }
@@ -454,15 +455,16 @@ public class MonitorService extends Service implements Runnable {
                             boolean missing = cloudSchedule.result(SystemClock.elapsedRealtime(), valid);
                             if (valid) {
                                 lastOk = SystemClock.elapsedRealtime() - Math.max(0, System.currentTimeMillis() - lastCloudSample);
-                                if (offlineAlerted) info("Данные Tuya снова поступают", null);
-                                offlineAlerted = false;
-                            } else if (missing && !offlineAlerted) {
+                                // Separate from the LAN alarm: Tuya still says "online" for minutes after a cut.
+                                if (cloudAlerted) info("Данные Tuya снова поступают", null);
+                                cloudAlerted = false;
+                            } else if (missing && !cloudAlerted) {
                                 connected = false;
                                 String text = "Две проверки подряд без ответа Tuya. Состояние станции и света неизвестно."
                                         + " Проверю снова через 10 минут.";
                                 if ("charing".equals(stationState)) alert("Облако Tuya: нет ответа во время зарядки", text, "Cloud not answering");
                                 else notice("Облако Tuya: нет ответа", text);
-                                offlineAlerted = true;
+                                cloudAlerted = true;
                             }
                         }
                         scheduleTick(System.currentTimeMillis());
@@ -527,10 +529,12 @@ public class MonitorService extends Service implements Runnable {
             long now = System.currentTimeMillis();
             if (Boolean.FALSE.equals(reading.online)) {
                 connected = false;
-                PowerWatch.Event e = powerObserved(now, false, Collections.<Long>emptyList(), true);
-                if (e == PowerWatch.Event.SUSPECT) {
-                    cloudSchedule.delay(SystemClock.elapsedRealtime(), OFFLINE_CONFIRM_MS);
-                    setStatus("Tuya · станция не в сети · проверю повторно через 4 мин");
+                powerObserved(now, false, Collections.<Long>emptyList(), true, "");
+                if (power != null && power.state == -2) {
+                    // Any poll (screen open, restart) may have replaced the confirmation time: set it again.
+                    long left = Math.max(CloudSchedule.QUICK, power.suspectAt + OFFLINE_CONFIRM_MS - now);
+                    cloudSchedule.delay(SystemClock.elapsedRealtime(), left);
+                    setStatus("Tuya · станция не в сети · проверю повторно через " + Math.max(1, Math.round(left / 60000.0)) + " мин");
                 } else if (power != null && power.current != null) {
                     if (power.overdue(now)) notice("Света нет дольше обычного", power.overdueText(now));
                     setStatus("Tuya · станция не в сети с ~" + PowerWatch.hm(power.current.lostTo, now) + " · вероятно, нет света");
@@ -538,10 +542,12 @@ public class MonitorService extends Service implements Runnable {
                 return true;
             }
             TelemetrySnapshot data = reading.data;
-            cloudEvents(data, now);
             Object state = data.values.get(Prefs.str(this, Prefs.DP_STATE));
+            // Power first: a state change caused by the cut belongs in "Свет вернулся", not in a second alarm.
+            if (reading.online != null)
+                powerObserved(now, true, data.observedAt.values(), true, state == null ? "" : stateLabel(String.valueOf(state)));
+            cloudEvents(data, now);
             if (state != null) stationState = String.valueOf(state);
-            if (reading.online != null) powerObserved(now, true, data.observedAt.values(), true);
             long at = data.receivedAt;
             double amps = data.number(current, Prefs.num(this, Prefs.CURRENT_SCALE), now);
             if (!Double.isFinite(amps) || amps < 0 || at <= lastGoodWall || at < lastCloudSample) {
@@ -621,15 +627,17 @@ public class MonitorService extends Service implements Runnable {
         long stateSeen = p.getLong("cloud_state_" + stateKey, 0);
         if (stateAt != null && stateAt > stateSeen) {
             String state = String.valueOf(data.values.get(stateKey)), before = p.getString("cloud_state_val", "");
-            String label = "charing".equals(state) ? "Зарядка" : "finish".equals(state) ? "Завершена"
-                    : "no_connet".equals(state) ? "Автомобиль отключён" : "error".equals(state) ? "Ошибка" : state;
+            String label = stateLabel(state);
             String when = "Время статуса станции " + new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(stateAt));
             boolean recent = stateAt >= now - CLOUD_EVENT_HORIZON, changed = !state.equals(before);
+            PowerWatch.Outage last = power == null || power.log.isEmpty() ? null : power.log.get(power.log.size() - 1);
+            boolean afterCut = last != null && stateAt >= last.lostTo - PowerWatch.TUYA_OFFLINE_MAX
+                    && stateAt <= last.backTo + 15 * 60000L;
             String errorState = Prefs.str(this, Prefs.STATE_ERROR);
             boolean error = recent && changed && (CloudReader.newProblem(data, stateKey, stateSeen, now - CLOUD_EVENT_HORIZON, "error")
                     || (!errorState.trim().isEmpty() && CloudReader.newProblem(data, stateKey, stateSeen, now - CLOUD_EVENT_HORIZON, errorState)));
             if (error) alert("Tuya · станция сообщила об ошибке", when, "Charger error", data.json());
-            else if (recent && "charing".equals(before) && !"charing".equals(state)) {
+            else if (recent && !afterCut && "charing".equals(before) && !"charing".equals(state)) {
                 // The cloud current-drop check needs two fresh current samples, which a 10-minute poll rarely
                 // gets; the state change is what shows that charging stopped.
                 if ("connect".equals(state) || "wait_charing".equals(state) || "wait_rfid".equals(state))
@@ -655,12 +663,45 @@ public class MonitorService extends Service implements Runnable {
 
     private void savePower() {
         if (power == null) return;
+        String json = power.save();
+        if (json.isEmpty()) return;  // never overwrite the journal with nothing
         powerSavedAt = System.currentTimeMillis();
-        Prefs.get(this).edit().putString(POWER_WATCH, power.save()).apply();
+        Prefs.get(this).edit().putString(POWER_WATCH, json).apply();
+    }
+
+    static String stateLabel(String state) {
+        return "charing".equals(state) ? "Зарядка" : "finish".equals(state) ? "Завершена"
+                : "no_connet".equals(state) ? "Автомобиль отключён" : "connect".equals(state) ? "Автомобиль подключён"
+                : "wait_charing".equals(state) ? "Ожидание зарядки" : "error".equals(state) ? "Ошибка" : state;
+    }
+
+    /**
+     * True when the phone is on Wi-Fi and that network's gateway (the Huawei modem) answers on port 80.
+     * A refused connection is an answer too. Hotspot interfaces are not a Wi-Fi network of the phone.
+     */
+    private boolean homeGatewayAnswers() {
+        try {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                android.net.LinkProperties lp = cm.getLinkProperties(n);
+                if (caps == null || lp == null || !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                for (android.net.RouteInfo r : lp.getRoutes()) {
+                    if (!r.isDefaultRoute() || r.getGateway() == null || !(r.getGateway() instanceof java.net.Inet4Address)) continue;
+                    try (java.net.Socket socket = n.getSocketFactory().createSocket()) {
+                        socket.connect(new java.net.InetSocketAddress(r.getGateway(), 80), 1500);
+                        return true;
+                    } catch (java.net.ConnectException refused) {
+                        return true;
+                    } catch (Exception ignored) { }
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
     }
 
     /** Feed the power-outage tracker and tell the owner when the power goes off or comes back. */
-    private PowerWatch.Event powerObserved(long now, boolean online, Collection<Long> reports, boolean fromCloud) {
+    private PowerWatch.Event powerObserved(long now, boolean online, Collection<Long> reports, boolean fromCloud, String afterBoot) {
         if (power == null) return PowerWatch.Event.NONE;
         boolean charging = "charing".equals(stationState);
         PowerWatch.Event e = power.update(now, online, reports, fromCloud);
@@ -679,8 +720,11 @@ public class MonitorService extends Service implements Runnable {
             String text = power.lostText(now);
             if (charging) alert("Нет света · зарядка прервана", text, "Power lost", new JSONObject());
             else notice("Нет света", text);
+            stationState = "";  // the station is down: it is not charging any more
         } else {
-            notice("Свет вернулся", power.backText(now));
+            String text = power.backText(now);
+            if (!afterBoot.isEmpty()) text += " Станция сейчас: " + afterBoot + ".";
+            notice("Свет вернулся", text);
         }
         return e;
     }
