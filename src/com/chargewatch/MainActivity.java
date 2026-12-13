@@ -221,7 +221,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
+    @Override protected void onResume() { super.onResume(); MonitorService.refreshRemote(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
     @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("selected_panel", tab); out.putInt("more_sub", moreSub); }
 
@@ -329,6 +329,7 @@ public class MainActivity extends Activity {
         connectionText = tv("", 12, MUTED, false);
         connectionText.setGravity(Gravity.END);
         connectionText.setOnClickListener(view -> {
+            if (MonitorService.remote) { MonitorService.refreshRemote(); toast("Запрос показаний Tuya"); return; }
             if (!MonitorService.running || !MonitorService.observationOnly) return;
             confirm("Разрешить управление?", "После переключения доступны ручные команды и включённые сценарии.",
                     () -> startService(new Intent(this, MonitorService.class).setAction(MonitorService.ACTION_ALLOW_CONTROL)));
@@ -867,16 +868,27 @@ public class MainActivity extends Activity {
                     : !charging && Prefs.flag(this, Prefs.MANUAL_HOLD) ? "Автоматический запуск приостановлен." : "";
         }
         if (!bad && !liveWarning.isEmpty()) detail = liveWarning;
+        if (running && MonitorService.remote) {
+            link = "Tuya ↻" + (hasReading ? " · " + (age < 60000 ? age / 1000 + " с" : age / 60000 + " мин") : "");
+            if (!fresh && hasReading && reading.maxAge == CloudReader.MAX_AGE
+                    && MonitorService.lastStatus.startsWith("Tuya · ") && MonitorService.lastStatus.contains("замер ")) {
+                title = "Последний замер";
+                detail = MonitorService.lastStatus + ". Нажми Tuya для обновления.";
+                lost = false; color = GREY;
+                amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+            } else if (!fresh) { title = "Нет свежего замера"; detail = MonitorService.lastStatus; }
+            else if (!charging && !bad && state.isEmpty()) title = "Ток ниже порога";
+        }
         dot.setBackground(oval(color));
         if (glow != null) glow.setState(color == GREEN ? PULT_CYAN : color == RED ? 0xFFFF5A7A : color == AMBER ? 0xFFFFB36B : 0xFF4E7BFF);
         hTitle.setText(title);
-        connectionText.setText(fresh && MonitorService.observationOnly ? link + " · только чтение" : link);
-        connectionText.setClickable(running && MonitorService.observationOnly);
+        connectionText.setText(fresh && !MonitorService.remote && MonitorService.observationOnly ? link + " · только чтение" : link);
+        connectionText.setClickable(running && (MonitorService.observationOnly || MonitorService.remote));
         connectionText.setTextColor(fresh ? MUTED : color == GREY ? MUTED : color);
         hSub.setText(detail);
         hSub.setTextColor(bad ? RED : AMBER);
         hSub.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
-        if (hasReading && !fresh) {
+        if (hasReading && !fresh && !MonitorService.remote) {
             kw = rawValue(reading, "109", 10);
             amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
             volts = rawValue(reading, Prefs.str(this, Prefs.DP_VOLTAGE), 10);
@@ -885,7 +897,7 @@ public class MainActivity extends Activity {
         tempText.setText(Double.isFinite(temp) ? "станция " + metric(temp, " °C", 1) : "");
         tempText.setTextColor(fresh && maxTemp > 0 && temp > maxTemp ? AMBER : MUTED);
 
-        boolean session = running && !MonitorService.liveSource.isEmpty();
+        boolean session = running && !MonitorService.remote && !MonitorService.liveSource.isEmpty();
         double energy = session && MonitorService.liveEnergyKnown ? MonitorService.liveKwhTotal : Double.NaN;
         String duration = fresh && reading.fresh("120", now) ? String.valueOf(reading.values.get("120")) : "";
         String line = (duration.isEmpty() ? "" : duration.split(":").length >= 3 ? duration : duration + " ч") + (Double.isFinite(energy) ? (duration.isEmpty() ? "" : " · ") + metric(energy, " кВт·ч", 1) : "");
@@ -913,7 +925,7 @@ public class MainActivity extends Activity {
         homeAction.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33477082),
                 round(charging ? 0x1AFF7A9A : !running ? BLUE : PULT_CYAN, 26), null));
         homeAction.setTextColor(charging ? 0xFFFFB3C6 : BG);
-        if (hasReading && !Double.isFinite(amps)) amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+        if (hasReading && !MonitorService.remote && !Double.isFinite(amps)) amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
         refreshHomeCurrent(hasReading ? amps : Double.NaN, set, fresh, fresh && reading.fresh(currentKey, now),
                 controllable, spec, now);
         silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
@@ -2703,6 +2715,44 @@ public class MainActivity extends Activity {
         field(c1, "Local key (16 символов)", Prefs.KEY, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         field(c1, "Версия протокола (auto / 3.3 / 3.4 / 3.5)", Prefs.VERSION, InputType.TYPE_CLASS_TEXT);
 
+        LinearLayout cloud = card(box);
+        cloud.addView(tv("Интернет · Tuya", 16, TXT, true));
+        cloud.addView(tv("Без локальной связи проверяем Tuya при открытии и раз в 10 минут. Для обновления нажмите Tuya на пульте. При падении тока повторим проверку через 10 с. Команды и сценарии доступны только локально.", 13, MUTED, false));
+        flagSwitch(cloud, "Резерв через интернет", CloudSettings.ON);
+        flagSwitch(cloud, "Западная Европа (выкл. — Центральная)", CloudSettings.WEST);
+        EditText client = field(cloud, "Access ID проекта", CloudSettings.ID, InputType.TYPE_CLASS_TEXT);
+        EditText password = field(cloud, "Access Secret · пусто — сохранить прежний", CloudSettings.SECRET,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setText("");
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        Button check = pill("Проверить облако", YELLOW, 0xFF111111);
+        TextView test = tv("Один запрос показаний без запуска мониторинга", 13, MUTED, false);
+        cloud.addView(check);
+        cloud.addView(test);
+        check.setOnClickListener(v -> {
+            String id = client.getText().toString().trim(), secret = password.getText().toString().trim();
+            String device = fields.get(Prefs.DEV_ID).getText().toString().trim();
+            String dp = fields.get(Prefs.DP_CURRENT).getText().toString().trim();
+            boolean west = Prefs.flag(this, CloudSettings.WEST);
+            check.setEnabled(false);
+            test.setText("Запрашиваю показания…");
+            new Thread(() -> {
+                String result;
+                try {
+                    CloudReader reader = new CloudReader(id, secret.isEmpty() ? CloudSettings.decrypt(this) : secret, device, west);
+                    TelemetrySnapshot data = reader.read(dp);
+                    long age = (System.currentTimeMillis() - data.receivedAt) / 1000;
+                    result = "Tuya ответила · DP " + dp + " = " + data.values.get(dp) + " · " + age + " с назад"
+                            + (age >= 60 ? " · устарело" : "");
+                } catch (CloudReader.Failure e) { result = e.getMessage(); }
+                catch (Exception e) { result = "Проверьте интернет, ключи, регион и Device ID"; }
+                String message = result;
+                runOnUiThread(() -> { test.setText(message); check.setEnabled(true); });
+            }, "TuyaTest").start();
+        });
+        cloud.addView(saveButton());
+
         if (soundHolder != null) box.addView(soundHolder);
         LinearLayout c2 = card(box);
         c2.addView(tv("Оповещения", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
@@ -2817,9 +2867,20 @@ public class MainActivity extends Activity {
 
     private boolean save() {
         SharedPreferences.Editor edit = Prefs.get(this).edit();
+        EditText cloudSecret = fields.get(CloudSettings.SECRET);
+        if (cloudSecret != null && Prefs.flag(this, CloudSettings.ON)
+                && (fields.get(CloudSettings.ID).getText().toString().trim().isEmpty()
+                || (cloudSecret.getText().toString().trim().isEmpty() && Prefs.str(this, CloudSettings.SECRET).isEmpty()))) {
+            toast("Заполните Access ID и Access Secret или отключите резерв Tuya"); return false;
+        }
         for (Map.Entry<String, EditText> entry : fields.entrySet()) {
             String key = entry.getKey(), value = entry.getValue().getText().toString();
             if (!key.equals(Prefs.KEY) && !key.equals(Prefs.TG_TOKEN)) value = value.trim();
+            if (key.equals(CloudSettings.SECRET)) {
+                if (value.isEmpty()) continue;
+                try { value = CloudSettings.encrypt(value); }
+                catch (Exception e) { toast("Не удалось защитить Access Secret"); return false; }
+            }
             if (key.equals(Prefs.MAX_AMPS) && !value.isEmpty()) {
                 double limit = num(value.replace(',', '.'), Double.NaN);
                 if (!Double.isFinite(limit) || limit < 1 || limit > 80 || limit != Math.floor(limit)) {
@@ -2836,6 +2897,7 @@ public class MainActivity extends Activity {
             edit.putString(key, value);
         }
         edit.apply();
+        if (cloudSecret != null) cloudSecret.setText("");
         return true;
     }
 
@@ -3064,7 +3126,7 @@ public class MainActivity extends Activity {
     private EditText field(LinearLayout parent, String label, String prefKey, int type) {
         parent.addView(tv(label, 12, MUTED, false), lp(-1, -2, 0, 8, 0, 2));
         EditText e = new EditText(this);
-        e.setText(Prefs.str(this, prefKey));
+        if (!CloudSettings.SECRET.equals(prefKey)) e.setText(Prefs.str(this, prefKey));
         e.setSingleLine(true);   // must come before setInputType: it would otherwise drop the password masking
         e.setInputType(type);
         e.setTextColor(TXT);

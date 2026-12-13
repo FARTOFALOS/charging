@@ -62,6 +62,16 @@ public class MonitorService extends Service implements Runnable {
 
     public static volatile boolean running;
     public static volatile boolean connected;
+    static volatile boolean remote;
+    private CloudReader cloud;
+    private long lastCloudSample;
+    private final CloudSchedule cloudSchedule = new CloudSchedule();
+    static void refreshRemote() {
+        MonitorService service = owner;
+        if (remote && service != null) service.cloudSchedule.refresh();
+    }
+    private final CurrentDrop remoteDrop = new CurrentDrop(DROP_CONFIRM_MS, CloudReader.MAX_AGE);
+    private boolean cloudFault;
     static volatile boolean offlineAfterLow;
     static volatile boolean observationOnly;
     public static volatile String protocol = "";
@@ -106,6 +116,7 @@ public class MonitorService extends Service implements Runnable {
     }
     private static String validate(Context c, String dp, Object value, boolean automatic) {
         long now = System.currentTimeMillis(); TelemetrySnapshot t = telemetry;
+        if (remote) return "Через Tuya доступно только наблюдение.";
         if (observationOnly) return "Включён режим только наблюдения.";
         if (!running || !connected || !t.isFresh(now)) return "Нет свежих данных — команда не отправлена.";
         if (!"3.3".equals(protocol)) return "Запись разрешена только для протокола 3.3.";
@@ -274,7 +285,7 @@ public class MonitorService extends Service implements Runnable {
             if (intent != null) preferences.edit().putBoolean("monitor_requested", true)
                     .putBoolean("observe_only", ACTION_OBSERVE.equals(intent.getAction())).apply();
             observationOnly = preferences.getBoolean("observe_only", false);
-            active = true; owner = this; running = true; connected = false;
+            active = true; owner = this; remote = false; running = true; connected = false;
             liveSource = ""; liveSessionId = ""; liveEnergyKnown = false;
             lastFrameAt = 0; lastDps = ""; lastCommand = null; offlineAfterLow = false;
             monitorStartedAt = System.currentTimeMillis();
@@ -300,7 +311,7 @@ public class MonitorService extends Service implements Runnable {
             try { worker.join(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
         checkpoint(); History.flush(); Sound.stop();
-        if (owner == this) { running = false; connected = false; owner = null; cmdQueue.clear(); lastStatus = "Остановлен"; }
+        if (owner == this) { running = false; connected = false; remote = false; owner = null; cmdQueue.clear(); lastStatus = "Остановлен"; }
         worker = null;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         super.onDestroy();
@@ -315,9 +326,16 @@ public class MonitorService extends Service implements Runnable {
         String key = p.getString(Prefs.KEY, ""), version = p.getString(Prefs.VERSION, "auto").trim();
         long lastOk = SystemClock.elapsedRealtime(), lastScan = 0;
         boolean offlineAlerted = false; restoreSession();
+        if (Prefs.flag(this, CloudSettings.ON)) {
+            try {
+                cloud = new CloudReader(Prefs.str(this, CloudSettings.ID), CloudSettings.decrypt(this),
+                        devId, Prefs.flag(this, CloudSettings.WEST));
+            } catch (Exception e) { setStatus("Tuya не настроена · работаю локально"); }
+        }
         while (alive()) {
             TuyaClient c = null;
             try {
+                if (cloud != null && !hasWifiInterface()) throw new java.io.IOException("Нет локального Wi-Fi");
                 if (version.isEmpty() || "auto".equals(version)) {
                     setStatus("Определяю версию протокола…");
                     String v = TuyaClient.detectVersion(ip, devId, key, 4000);
@@ -325,7 +343,8 @@ public class MonitorService extends Service implements Runnable {
                     if (v == null) throw new java.io.IOException("станция не ответила");
                     version = v; p.edit().putString(Prefs.VERSION, v).apply();
                 }
-                protocol = version; c = new TuyaClient(ip, devId, key, version); activeClient = c;
+                if (!remote) protocol = version;
+                c = new TuyaClient(ip, devId, key, version); activeClient = c;
                 c.connect(5000); if (!alive()) break; c.setReadTimeout(1000);
                 dps.clear(); observedAt.clear();
                 long nextQuery = 0, connectionStarted = SystemClock.elapsedRealtime();
@@ -365,11 +384,16 @@ public class MonitorService extends Service implements Runnable {
                             }
                         }
                         if (f.text != null && f.cmd != TuyaClient.CONTROL) {
-                            if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
+                            if (!remote && !offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
                                 reportLinkLost(lastOk);
                                 offlineAlerted = true;
                             }
                             if (handleStatus(f.text)) {
+                                protocol = version;
+                                if (remote) cloudSchedule.local();
+                                remote = false;
+                                remoteDrop.clear();
+                                cloudFault = false;
                                 lastOk = SystemClock.elapsedRealtime();
                                 if (offlineAlerted) { info("Связь со станцией восстановлена", "Connection restored"); offlineAlerted = false; }
                             }
@@ -385,15 +409,56 @@ public class MonitorService extends Service implements Runnable {
                 for (Cmd cmd : verifying) result(cmd, CommandResult.Status.UNKNOWN, "Связь прервана; результат неизвестен");
                 verifying.clear(); Cmd pending;
                 while ((pending = cmdQueue.poll()) != null) result(pending, CommandResult.Status.REJECTED, "Отменена при разрыве связи");
-                checkpoint(); setStatus("Нет связи: " + e.getMessage());
-                if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
+                if (c != null) { c.close(); c = null; activeClient = null; }
+                checkpoint();
+                if (cloud != null && alive()) {
+                    protocol = "cloud";
+                    if (remote && lastCloudSample > 0 && telemetry.receivedAt == lastCloudSample && !offlineAlerted)
+                        connected = true;
+                    if (!remote) {
+                        TelemetrySnapshot previous = telemetry;
+                        long wall = System.currentTimeMillis();
+                        if (previous.receivedAt > 0 && wall - previous.receivedAt < CloudReader.MAX_AGE) remoteDrop.measure(previous.receivedAt,
+                                previous.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), previous.receivedAt),
+                                Prefs.num(this, Prefs.THRESHOLD));
+                        remote = true;
+                        setStatus("Tuya · запрашиваю показания…");
+                        cloudSchedule.refresh();
+                        currentDrop.clear();
+                    }
+                    long retryLan = SystemClock.elapsedRealtime() + SCAN_EVERY_MS;
+                    do {
+                        long tick = SystemClock.elapsedRealtime();
+                        if (cloudSchedule.begin(tick)) {
+                            boolean valid = pollCloud();
+                            if (!alive()) break;
+                            boolean missing = cloudSchedule.result(SystemClock.elapsedRealtime(), valid);
+                            if (valid) {
+                                lastOk = SystemClock.elapsedRealtime() - Math.max(0, System.currentTimeMillis() - lastCloudSample);
+                                if (offlineAlerted) info("Данные Tuya снова поступают", "Connection restored");
+                                offlineAlerted = false;
+                            } else if (missing && !offlineAlerted) {
+                                connected = false;
+                                alert("Нет свежих данных Tuya", "Две проверки без свежего тока. Состояние зарядки неизвестно.",
+                                        "Telemetry unavailable", new JSONObject());
+                                offlineAlerted = true;
+                            }
+                        }
+                        scheduleTick(System.currentTimeMillis());
+                        sleep(1000);
+                    } while (alive() && (SystemClock.elapsedRealtime() < retryLan || !hasWifiInterface()));
+                    if (!alive()) break;
+                    connected = false;
+                } else setStatus("Нет связи: " + e.getMessage());
+                if (cloud == null && !offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
                     reportLinkLost(lastOk);
                     offlineAlerted = true;
                 }
                 scheduleTick(System.currentTimeMillis());
-                if (SystemClock.elapsedRealtime() - lastScan >= SCAN_EVERY_MS) {
-                    lastScan = SystemClock.elapsedRealtime(); setStatus("Ищу станцию в локальной сети…");
-                    String hit = Discovery.find(devId, key, version); if (!alive()) break;
+                if (SystemClock.elapsedRealtime() - lastScan >= (cloud == null || lastScan == 0 ? SCAN_EVERY_MS : 120000)
+                        && (cloud == null || hasWifiInterface())) {
+                    lastScan = SystemClock.elapsedRealtime(); if (!remote) setStatus("Ищу станцию в локальной сети…");
+                    String hit = Discovery.find(devId, key, version, cloud != null); if (!alive()) break;
                     if (hit != null) { String[] parts = hit.split("\\|"); ip = parts[0]; version = parts[1];
                         p.edit().putString(Prefs.IP, ip).putString(Prefs.VERSION, version).apply(); }
                 }
@@ -418,6 +483,71 @@ public class MonitorService extends Service implements Runnable {
             String[] p = String.valueOf(o).split(":");
             return (Long.parseLong(p[0]) * 3600 + Long.parseLong(p[1]) * 60 + Long.parseLong(p[2])) * 1000L;
         } catch (Exception e) { return -1; }
+    }
+
+    private boolean hasWifiInterface() {
+        try {
+            for (java.net.NetworkInterface n : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (n.isUp() && n.getName().matches("(swlan|wlan|ap).*") && n.getInetAddresses().hasMoreElements()) return true;
+            }
+        } catch (Exception ignored) { return true; }
+        return false;
+    }
+
+    private boolean pollCloud() {
+        String current = Prefs.str(this, Prefs.DP_CURRENT);
+        try {
+            TelemetrySnapshot data = cloud.read(current);
+            if (!alive()) return false;
+            long now = System.currentTimeMillis(), at = data.receivedAt;
+            double amps = data.number(current, Prefs.num(this, Prefs.CURRENT_SCALE), now);
+            String stateKey = Prefs.str(this, Prefs.DP_STATE);
+            Long stateAt = data.observedAt.get(stateKey);
+            if (stateAt != null && stateAt > Prefs.get(this).getLong("cloud_state_" + stateKey, 0)) {
+                String state = String.valueOf(data.values.get(stateKey));
+                String label = "charing".equals(state) ? "Зарядка" : "finish".equals(state) ? "Завершена"
+                        : "no_connet".equals(state) ? "Автомобиль отключён" : "error".equals(state) ? "Ошибка" : state;
+                History.event(now, "info", "Tuya · " + label, "Время статуса станции " +
+                        new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(stateAt)), "{}");
+                Prefs.get(this).edit().putLong("cloud_state_" + stateKey, stateAt).apply();
+            }
+            if (!Double.isFinite(amps) || amps < 0 || at <= lastGoodWall || at < lastCloudSample) {
+                setStatus("Tuya · нет нового замера тока");
+                return false;
+            }
+            telemetry = data;
+            lastDps = data.json().toString();
+            lastFrameAt = at;
+            connected = true;
+            setStatus(String.format(Locale.US, "Tuya · %.1f А · замер %s · только чтение", amps,
+                    new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date(at))));
+            if (at > lastCloudSample) {
+                lastCloudSample = at;
+                double volts = data.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
+                History.sample(at, volts, amps);
+                JSONObject fresh = new JSONObject();
+                for (String dp : data.values.keySet()) if (data.fresh(dp, now)) fresh.put(dp, data.values.get(dp));
+                History.recordTelemetry(at, fresh, "tuya-cloud");
+                History.maintain(this, now);
+                CurrentDrop.Event event = remoteDrop.measure(at, amps, Prefs.num(this, Prefs.THRESHOLD));
+                if (event == CurrentDrop.Event.FIRST_LOW) {
+                    cloudSchedule.confirm(SystemClock.elapsedRealtime());
+                    info("Tuya · ток ниже порога, проверяю повторно", null);
+                }
+                if (event == CurrentDrop.Event.LOW_WITH_REPLIES)
+                    alert("Tuya · ток ниже порога", "Два разных замера ниже порога после зарядки.", "Current dropped", fresh);
+            }
+            String fault = Prefs.str(this, Prefs.DP_FAULT);
+            double bits = data.number(fault, 1, now);
+            if (Double.isFinite(bits)) {
+                if (bits != 0 && !cloudFault) alert("Tuya · неисправность", faultNames((int) bits), "Charger fault", data.json());
+                cloudFault = bits != 0;
+            }
+            return true;
+        } catch (Exception e) {
+            if (alive()) setStatus("Tuya · " + (e instanceof CloudReader.Failure ? e.getMessage() : "ошибка чтения"));
+            return false;
+        }
     }
 
     private synchronized boolean handleStatus(String json) throws Exception {
@@ -926,7 +1056,7 @@ public class MonitorService extends Service implements Runnable {
             if (day.equals(prefs.getString(key, ""))) continue; // also handles repeated local hour at DST
             prefs.edit().putString(key, day).apply();
             String label = open ? "Расписание: запуск" : "Расписание: остановка";
-            if (slot < minute || !connected || !telemetry.isFresh(now)) {
+            if (remote || slot < minute || !connected || !telemetry.isFresh(now)) {
                 info(label + " пропущен — мониторинг или связь были недоступны", null);
                 continue;
             }
