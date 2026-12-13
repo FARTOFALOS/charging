@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds ChargeWatch.apk on Linux without Gradle, like build.ps1: aapt2 -> javac -> d8 -> zipalign -> apksigner.
 # Needs ANDROID_HOME with build-tools 34.0.0 and platforms;android-34, and a JDK.
-# Signing: KEYSTORE (path), KEYSTORE_PASS (default android), KEY_ALIAS (default debug).
+# Signing: KEYSTORE (path), KEYSTORE_PASS (default android), KEY_ALIAS (default debug), KEY_PASS (default KEYSTORE_PASS).
 # Without KEYSTORE a throwaway key is made, and the APK will not install over one signed with another key.
 # VERSION_CODE sets android:versionCode (default 1).
 set -e
@@ -25,7 +25,7 @@ if [ -z "$ks" ]; then
   keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias debug \
     -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=ChargeWatch CI' >/dev/null 2>&1
 fi
-"$bt/apksigner" sign --ks "$ks" --ks-pass "pass:${KEYSTORE_PASS:-android}" --key-pass "pass:${KEYSTORE_PASS:-android}" \
+"$bt/apksigner" sign --ks "$ks" --ks-pass "pass:${KEYSTORE_PASS:-android}" --key-pass "pass:${KEY_PASS:-${KEYSTORE_PASS:-android}}" \
   --ks-key-alias "${KEY_ALIAS:-debug}" --out "$out/ChargeWatch.apk" "$w/aligned.apk"
 "$bt/apksigner" verify --print-certs "$out/ChargeWatch.apk" | grep -i "SHA-256 digest" | head -1
 echo "BUILT: $out/ChargeWatch.apk"
