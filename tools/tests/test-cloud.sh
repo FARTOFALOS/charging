@@ -4,7 +4,7 @@ set -e
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 out="$repo/build/test-cloud"; json="$repo/build/json-test.jar"
 mkdir -p "$out"
-[ -f "$json" ] || curl -sSfo "$json" https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+[ -f "$json" ] || curl -sSf --retry 6 --retry-delay 5 --retry-all-errors -o "$json" https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
 echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json" | sha256sum -c - >/dev/null
 src="$repo/src/com/chargewatch"
 javac -nowarn --release 8 -encoding UTF-8 -cp "$json" -d "$out" "$src/CloudReader.java" "$src/CloudSchedule.java" \
