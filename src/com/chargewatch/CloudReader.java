@@ -4,17 +4,23 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.*;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.HttpsURLConnection;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Tuya personal project, fixed hosts, GET only. Never log tokens or response bodies. */
+/**
+ * Tuya personal project on fixed hosts. Reads with GET. Writes (POST) only for a manual command the owner confirmed
+ * with «Управление через облако» on; the rules for those are in CloudControl. Never log tokens or response bodies.
+ */
 final class CloudReader {
-    private final String id, secret, host, path, devicePath;
+    private final String id, secret, host, path, devicePath, issuePath, commandsPath;
     private String token = "";
     private long renew;
+    /** Set once the shadow write answers 2008: later writes in this run go straight to the v1 commands call. */
+    private boolean commandsOnly;
     static final long MAX_AGE = 60000;
 
     CloudReader(String id, String secret, String device, boolean west) {
@@ -25,11 +31,23 @@ final class CloudReader {
         host = west ? "https://openapi-weaz.tuyaeu.com" : "https://openapi.tuyaeu.com";
         path = "/v2.0/cloud/thing/" + device + "/shadow/properties";
         devicePath = "/v1.0/devices/" + device;
+        issuePath = path + "/issue";
+        commandsPath = "/v1.0/iot-03/devices/" + device + "/commands";
     }
 
+    /** Signature of a GET (empty body). */
     static String sign(String id, String token, String time, String nonce, String path, String secret) throws Exception {
-        String body = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        String data = id + token + time + nonce + "GET\n" + body + "\n\n" + path;
+        return sign(id, token, time, nonce, "GET", path, "", secret);
+    }
+
+    /**
+     * Tuya's request signature: uppercase hex HMAC-SHA256(secret, client_id + access_token + t + nonce + stringToSign),
+     * stringToSign = METHOD + "\n" + lowercase hex SHA-256 of the exact UTF-8 body + "\n" + "" (no signed headers)
+     * + "\n" + path with its query. The token request itself signs with an empty access_token.
+     */
+    static String sign(String id, String token, String time, String nonce, String method, String path, String body,
+                       String secret) throws Exception {
+        String data = id + token + time + nonce + method + "\n" + sha256(body) + "\n\n" + path;
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret.getBytes(UTF_8), "HmacSHA256"));
         StringBuilder out = new StringBuilder();
@@ -37,8 +55,40 @@ final class CloudReader {
         return out.toString();
     }
 
+    static String sha256(String body) throws Exception {
+        StringBuilder out = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(body.getBytes(UTF_8))) out.append(String.format(Locale.US, "%02x", b));
+        return out.toString();
+    }
+
+    /** Tuya answered and refused (success false): nothing was done. {@code code} is Tuya's, or -1. */
     static final class Failure extends IOException {
-        Failure(String message) { super(message); }
+        final int code;
+        Failure(String message) { this(message, -1); }
+        Failure(String message, int code) { super(message); this.code = code; }
+    }
+
+    /** The connection failed before the request went out: Tuya cannot have received it. */
+    static final class NotSent extends IOException {
+        NotSent(Throwable cause) { super("not sent", cause); }
+    }
+
+    private static JSONObject envelope(HttpsURLConnection c) throws Exception {
+        try (InputStream in = c.getInputStream()) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = in.read(buf)) != -1;) {
+                bytes.write(buf, 0, n);
+                if (bytes.size() > 262144) throw new Failure("Слишком большой ответ");
+            }
+            return new JSONObject(bytes.toString("UTF-8"));
+        }
+    }
+
+    private Failure refusal(JSONObject envelope) {
+        int code = envelope.optInt("code", -1);
+        if (CloudControl.tokenError(code)) renew = 0;
+        return new Failure("Код Tuya " + code, code);
     }
 
     private JSONObject get(String endpoint, String access) throws Exception {
@@ -57,29 +107,76 @@ final class CloudReader {
             if (!access.isEmpty()) c.setRequestProperty("access_token", access);
             int status = c.getResponseCode();
             if (status != 200) throw new Failure("HTTP " + status);
-            try (InputStream in = c.getInputStream()) {
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                for (int n; (n = in.read(buf)) != -1;) {
-                    bytes.write(buf, 0, n);
-                    if (bytes.size() > 262144) throw new Failure("Слишком большой ответ");
-                }
-                JSONObject envelope = new JSONObject(bytes.toString("UTF-8"));
-                if (!envelope.optBoolean("success")) {
-                    int code = envelope.optInt("code", -1);
-                    if (code == 1010 || code == 1011 || code == 1012) renew = 0;
-                    throw new Failure("Код Tuya " + code);
-                }
-                return envelope.getJSONObject("result");
-            }
+            JSONObject envelope = envelope(c);
+            if (!envelope.optBoolean("success")) throw refusal(envelope);
+            return envelope.getJSONObject("result");
         } finally { c.disconnect(); }
+    }
+
+    /**
+     * One write. A Failure is Tuya's refusal (nothing done); NotSent means the connection failed before the request
+     * left. Any other exception means Tuya may have received it: the outcome is unknown and the caller must not send
+     * it again by itself. The body is streamed with a fixed length, so the HTTP stack cannot repeat it on its own.
+     */
+    private void post(String endpoint, String body) throws Exception {
+        byte[] bytes = body.getBytes(UTF_8);
+        HttpsURLConnection c = (HttpsURLConnection) new URL(host + endpoint).openConnection();
+        try {
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(8000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(bytes.length);
+            String t = Long.toString(System.currentTimeMillis()), nonce = UUID.randomUUID().toString();
+            c.setRequestProperty("client_id", id);
+            c.setRequestProperty("t", t);
+            c.setRequestProperty("nonce", nonce);
+            c.setRequestProperty("sign_method", "HMAC-SHA256");
+            c.setRequestProperty("sign", sign(id, token, t, nonce, "POST", endpoint, body, secret));
+            c.setRequestProperty("access_token", token);
+            c.setRequestProperty("Content-Type", "application/json");
+            try { c.connect(); } catch (IOException e) { throw new NotSent(e); }
+            try (OutputStream out = c.getOutputStream()) { out.write(bytes); }
+            int status = c.getResponseCode();
+            if (status != 200) throw new IOException("HTTP " + status);  // it reached a server: unknown, not a refusal
+            JSONObject envelope;
+            try { envelope = envelope(c); }
+            catch (Failure tooLarge) { throw new IOException(tooLarge.getMessage()); }  // unreadable answer: unknown
+            if (!envelope.optBoolean("success")) throw refusal(envelope);
+        } finally { c.disconnect(); }
+    }
+
+    /**
+     * Writes one property by its code (from the station's shadow): the shadow write, or the v1 commands call when
+     * Tuya answers 2008 to it. The second call is safe because 2008 is a refusal. Exceptions as in {@link #post}.
+     */
+    void issue(String code, Object value) throws Exception {
+        String shadowBody = CloudControl.issueBody(code, value), v1Body = CloudControl.commandsBody(code, value);
+        try { token(); }
+        catch (Failure f) { throw f; }
+        catch (Exception e) { throw new NotSent(e); }
+        if (!commandsOnly) {
+            try { post(issuePath, shadowBody); return; }
+            catch (Failure f) { if (f.code != CloudControl.NOT_SUPPORTED) throw f; }
+            commandsOnly = true;
+        }
+        post(commandsPath, v1Body);
     }
 
     /** One cloud poll: the station's online flag, then (unless it is offline) its last reported properties. */
     static final class Reading {
-        final Boolean online;          // null when Tuya did not say
-        final TelemetrySnapshot data;  // null when the station is offline
-        Reading(Boolean online, TelemetrySnapshot data) { this.online = online; this.data = data; }
+        final Boolean online;              // null when Tuya did not say
+        final TelemetrySnapshot data;      // null when the station is offline
+        final Map<String, String> codes;   // dp_id -> property code from this read; empty when not read
+        final long at;                     // wall time of the read
+        Reading(Boolean online, TelemetrySnapshot data) {
+            this(online, data, Collections.<String, String>emptyMap(), System.currentTimeMillis());
+        }
+        Reading(Boolean online, TelemetrySnapshot data, Map<String, String> codes, long at) {
+            this.online = online; this.data = data; this.codes = codes; this.at = at;
+        }
     }
 
     private void token() throws Exception {
@@ -103,7 +200,19 @@ final class CloudReader {
             if (f.getMessage().contains(String.valueOf(TRIAL_EXPIRED))) throw f;
         } catch (IOException ignored) { }
         if (Boolean.FALSE.equals(online)) return new Reading(false, null);
-        return new Reading(online, snapshot(get(path, token).getJSONArray("properties"), current, System.currentTimeMillis()));
+        return properties(online, current);
+    }
+
+    /** The shadow alone, for a command's read-back: the online flag is not asked (null). */
+    Reading shadow(String current) throws Exception {
+        token();
+        return properties(null, current);
+    }
+
+    private Reading properties(Boolean online, String current) throws Exception {
+        JSONArray properties = get(path, token).getJSONArray("properties");
+        long now = System.currentTimeMillis();
+        return new Reading(online, snapshot(properties, current, now), CloudControl.codes(properties), now);
     }
 
     /** Tuya's error code when the IoT Core trial (or paid plan) has run out. */

@@ -22,6 +22,15 @@ final class CloudSchedule {
         next = tick + PERIOD;
         return true;
     }
+    /**
+     * A full poll made now outside the rhythm (the check before a cloud command): the next regular one comes a
+     * period later. Whatever the poll shows re-arms its own confirmation (confirm/delay) after this call.
+     */
+    void polled(long tick) {
+        requested = false;
+        earliest = tick + QUICK;
+        next = tick + PERIOD;
+    }
     void confirm(long tick) { next = tick + QUICK; }
     /** Next poll in {@code ms} (a confirmation poll), unless one is already due sooner. */
     void delay(long tick, long ms) { next = Math.min(next, tick + ms); }

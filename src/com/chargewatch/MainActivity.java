@@ -75,6 +75,9 @@ public class MainActivity extends Activity {
     private TextView homeSetpoint, homeCurrentHint;
     private int homeCurrentMin, homeCurrentMax, homeCurrentDp = -1;
     private boolean homeCurrentEdited, homeCurrentDragging, homeCurrentCanApply;
+    /** Away from home with «Управление через облако» on, and the last poll found the station online. */
+    private boolean viaCloud;
+    static final String CLOUD_NOTE = "Команда уйдёт через облако Tuya. Перед отправкой приложение заново прочитает станцию; при зарядке ток снижается по 1 А. Результат подтверждает ответ станции.";
     private Widgets.EnergyDial energyDial;
     private TextView powerUnit;
     private String hapticResultId = "";
@@ -718,7 +721,7 @@ public class MainActivity extends Activity {
         int cap = spec == null ? 0 : (int) Math.min(spec[2], Prefs.num(this, Prefs.MAX_AMPS));
         int min = spec == null ? 0 : spec[1], dpId = spec == null ? -1 : spec[0];
         boolean range = spec != null && cap >= min;
-        boolean known = spec != null && snapshot.fresh("113", now) && Double.isFinite(set);
+        boolean known = spec != null && (viaCloud || snapshot.fresh("113", now)) && Double.isFinite(set);
         if (homeCurrentDp != dpId || homeCurrentMax != cap || homeCurrentMin != min) {
             homeCurrentEdited = false;
             homeCurrentDragging = false;
@@ -753,7 +756,7 @@ public class MainActivity extends Activity {
         if (!homeCurrentCanApply) return;
         final int amps = homeCurrentMin + homeCurrentSlider.getProgress();
         final String dpId = String.valueOf(homeCurrentDp);
-        confirm("Задать " + amps + " А?", "Станция получит новый предел тока.", () -> {
+        confirm("Задать " + amps + " А?", viaCloud ? CLOUD_NOTE : "Станция получит новый предел тока.", () -> {
             homeCurrentEdited = false;
             if (isPreview()) { toast("Демонстрация: команда станции не отправлялась"); refreshHome(); return; }
             send("Ток " + amps + " А", dpId, amps);
@@ -835,6 +838,9 @@ public class MainActivity extends Activity {
         long age = reading.receivedAt == 0 ? Long.MAX_VALUE : Math.max(0, now - reading.receivedAt);
         boolean running = MonitorService.running, fresh = fresh(), hasReading = running && reading.receivedAt > 0;
         String state = observedState(now);
+        TelemetrySnapshot view = MonitorService.cloudView;
+        viaCloud = MonitorService.cloudControl(this) && Boolean.TRUE.equals(MonitorService.cloudOnline) && !view.values.isEmpty();
+        if (viaCloud) state = String.valueOf(view.values.get(Prefs.str(this, Prefs.DP_STATE)));
         String currentKey = Prefs.str(this, Prefs.DP_CURRENT);
         double amps = reading.number(currentKey, Prefs.num(this, Prefs.CURRENT_SCALE), now);
         double volts = reading.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
@@ -847,9 +853,10 @@ public class MainActivity extends Activity {
         if (fresh && maxTemp > 0 && temp > maxTemp) liveWarning = "Нагрев станции · " + metric(temp, " °C", 1);
         else if (fresh && highV > 0 && volts > highV) liveWarning = "Высокое напряжение · " + metric(volts, " В", 1);
         int[] spec = MonitorService.currentSpec();
-        double set = spec == null ? Double.NaN : reading.number(String.valueOf(spec[0]), 1, now);
+        double set = spec == null ? Double.NaN : viaCloud ? CloudControl.number(view.values.get(String.valueOf(spec[0])), 1)
+                : reading.number(String.valueOf(spec[0]), 1, now);
         double threshold = Prefs.num(this, Prefs.THRESHOLD);
-        boolean charging = fresh && Double.isFinite(amps) && amps >= threshold;
+        boolean charging = viaCloud ? "charing".equals(state) : fresh && Double.isFinite(amps) && amps >= threshold;
         boolean bad = "error".equals(state) || Double.isFinite(fault) && fault != 0;
         boolean pending = MonitorService.lastCommand != null &&
                 (MonitorService.lastCommand.status == CommandResult.Status.QUEUED
@@ -928,8 +935,8 @@ public class MainActivity extends Activity {
             hCommand.setText(command.label + " · " + command.detail);
             hCommand.setTextColor(command.status == CommandResult.Status.REJECTED || command.status == CommandResult.Status.UNKNOWN ? AMBER : MUTED);
         }
-        boolean controllable = fresh && "3.3".equals(MonitorService.protocol) && !pending && !MonitorService.observationOnly;
-        boolean operation = reading.values.containsKey("124");
+        boolean controllable = (fresh && "3.3".equals(MonitorService.protocol) || viaCloud) && !pending && !MonitorService.observationOnly;
+        boolean operation = (viaCloud ? view : reading).values.containsKey("124");
         homeAction.setText(!running ? "Включить мониторинг" : charging ? "Остановить зарядку"
                 : canStart(state) ? "Запустить зарядку" : "Диагностика");
         homeAction.setEnabled(!running || !charging && !canStart(state) || controllable && operation);
@@ -938,7 +945,7 @@ public class MainActivity extends Activity {
                 round(charging ? 0x1AFF7A9A : !running ? BLUE : PULT_CYAN, 26), null));
         homeAction.setTextColor(charging ? 0xFFFFB3C6 : BG);
         if (hasReading && !MonitorService.remote && !Double.isFinite(amps)) amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
-        refreshHomeCurrent(hasReading ? amps : Double.NaN, set, fresh, fresh && reading.fresh(currentKey, now),
+        refreshHomeCurrent(hasReading ? amps : Double.NaN, set, fresh || viaCloud, fresh && reading.fresh(currentKey, now),
                 controllable, spec, now);
         silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
         toggleBtn.setVisibility(running ? View.VISIBLE : View.GONE);
@@ -1515,10 +1522,11 @@ public class MainActivity extends Activity {
         if (!MonitorService.running) { onToggle(); return; }
         long now = System.currentTimeMillis();
         double amps = MonitorService.telemetry.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), now);
-        boolean charging = fresh() && Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
-        if (fresh() && (charging || canStart(observedState(now)))) {
+        String state = viaCloud ? String.valueOf(MonitorService.cloudView.values.get(Prefs.str(this, Prefs.DP_STATE))) : observedState(now);
+        boolean charging = viaCloud ? "charing".equals(state) : fresh() && Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
+        if ((fresh() || viaCloud) && (charging || canStart(state))) {
             String label = charging ? "Остановить зарядку" : "Запустить зарядку";
-            confirm(label + "?", charging ? "Мониторинг продолжит следить за станцией." : "Станция сможет подать питание автомобилю.",
+            confirm(label + "?", viaCloud ? CLOUD_NOTE : charging ? "Мониторинг продолжит следить за станцией." : "Станция сможет подать питание автомобилю.",
                     () -> send(label, "124", charging ? "CloseCharging" : "OpenCharging"));
         } else { moreSub = 1; showTab(4); }
     }
@@ -1606,9 +1614,9 @@ public class MainActivity extends Activity {
                 if (spec == null) { toast("Тип зарядки не определён"); return; }
                 final int amps = spec[1] + curBar.getProgress();
                 final String dpId = String.valueOf(spec[0]);
-                int curSet = (int) num(str(parse(MonitorService.lastDps), dpId), -1);
+                int curSet = (int) num(str(viaCloud ? MonitorService.cloudView.json() : parse(MonitorService.lastDps), dpId), -1);
                 String warn = amps > curSet && curSet > 0 ? "\n\nВы увеличиваете ток: убедитесь, что проводка и автомат рассчитаны на " + amps + " А." : "";
-                confirm("Установить ток " + amps + " А?", "Зарядка изменит ток прямо сейчас. Предел приложения: "
+                confirm("Установить ток " + amps + " А?", (viaCloud ? CLOUD_NOTE + "\n\n" : "") + "Зарядка изменит ток прямо сейчас. Предел приложения: "
                         + (int) Prefs.num(MainActivity.this, Prefs.MAX_AMPS) + " А (меняется в Настройках)." + warn, new Runnable() {
                     @Override public void run() {
                         send("Ток " + amps + " А", dpId, Integer.valueOf(amps));
@@ -1635,14 +1643,14 @@ public class MainActivity extends Activity {
         stopBtn = pill("■  Остановить зарядку", RED, 0xFFFFFFFF);
         startBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                confirm("Запустить зарядку?", "Зарядка начнёт отдавать ток машине.", new Runnable() {
+                confirm("Запустить зарядку?", viaCloud ? CLOUD_NOTE : "Зарядка начнёт отдавать ток машине.", new Runnable() {
                     @Override public void run() { send("Запуск зарядки", "124", "OpenCharging"); }
                 });
             }
         });
         stopBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                confirm("Остановить зарядку?", "Будет отправлена команда остановки. Мониторинг продолжит наблюдение.", new Runnable() {
+                confirm("Остановить зарядку?", viaCloud ? CLOUD_NOTE : "Будет отправлена команда остановки. Мониторинг продолжит наблюдение.", new Runnable() {
                     @Override public void run() { send("Остановка зарядки", "124", "CloseCharging"); }
                 });
             }
@@ -1753,7 +1761,9 @@ public class MainActivity extends Activity {
     }
 
     private void refreshControl() {
-        boolean ok = fresh() && "3.3".equals(MonitorService.protocol) && !MonitorService.observationOnly;
+        viaCloud = MonitorService.cloudControl(this) && Boolean.TRUE.equals(MonitorService.cloudOnline)
+                && !MonitorService.cloudView.values.isEmpty();
+        boolean ok = (fresh() && "3.3".equals(MonitorService.protocol) || viaCloud) && !MonitorService.observationOnly;
         String status = Prefs.flag(this, Prefs.MANUAL_HOLD) ? "Автозапуск приостановлен до подтверждённого ручного запуска." : "";
         if (Prefs.flag(this, Prefs.SCHED_ON)) {
             status += (status.isEmpty() ? "" : " ") + "Окно " + Prefs.str(this, Prefs.SCHED_START) + "–"
@@ -1766,13 +1776,15 @@ public class MainActivity extends Activity {
         scenarioStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
         ctlStatus.setText(MonitorService.observationOnly ? "Только наблюдение. Для управления перезапустите мониторинг обычной кнопкой."
                 : !MonitorService.running ? "Мониторинг выключен: включите его на главной вкладке, чтобы управлять зарядкой."
+                : viaCloud ? "Управление через облако Tuya: ток, запуск и остановка. Таймеры и RFID — только по домашнему Wi-Fi."
+                : MonitorService.remote ? "Через облако только наблюдение. Включите «Управление через облако» в настройках Tuya."
                 : !MonitorService.connected ? "Нет связи с зарядкой: команды недоступны."
                 : !"3.3".equals(MonitorService.protocol) ? "Управление проверено только для протокола 3.3 (сейчас " + MonitorService.protocol + ")."
                 : "✅ Связь есть. Каждая команда проверяется по ответу зарядки и записывается в журнал.");
         ctlStatus.setTextColor(ok ? GREEN : YELLOW);
         for (View v : ctlViews) { v.setEnabled(ok); v.setAlpha(ok ? 1f : 0.45f); }
 
-        JSONObject d = parse(MonitorService.lastDps);
+        JSONObject d = viaCloud ? MonitorService.cloudView.json() : parse(MonitorService.lastDps);
         int[] spec = MonitorService.currentSpec();
         if (spec != null) {
             int cap = (int) Math.max(spec[1], Math.min(spec[2], Prefs.num(this, Prefs.MAX_AMPS)));
@@ -2732,6 +2744,10 @@ public class MainActivity extends Activity {
         cloud.addView(tv("Без локальной связи проверяем Tuya при открытии и раз в 30 минут. Уведомления приходят только о пропаже и появлении света, остальное пишется в журнал. Для обновления нажмите Tuya на пульте. При падении тока повторим проверку через 10 с. Команды и сценарии доступны только локально.", 13, MUTED, false));
         flagSwitch(cloud, "Резерв через интернет", CloudSettings.ON);
         flagSwitch(cloud, "Западная Европа (выкл. — Центральная)", CloudSettings.WEST);
+        flagSwitch(cloud, "Управление через облако", CloudSettings.CONTROL);
+        cloud.addView(tv("Вне дома: ток, запуск и остановка через Tuya, только вручную и после подтверждения на экране. "
+                + "Нужно право управления в проекте Tuya (аккаунт приложения привязан с правом управления). "
+                + "Автоматические сценарии через облако не работают.", 12, MUTED, false));
         EditText client = field(cloud, "Access ID проекта", CloudSettings.ID, InputType.TYPE_CLASS_TEXT);
         EditText password = field(cloud, "Access Secret · пусто — сохранить прежний", CloudSettings.SECRET,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
