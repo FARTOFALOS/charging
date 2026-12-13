@@ -1,6 +1,6 @@
 # Инструкции для агентов (Codex, Claude Code и других)
 
-Проект: Android-приложение **Tesla Cat** (пакет `com.chargewatch`) для мониторинга Tuya-зарядки. Описание — `README.md`, дизайн — `design/README.md`.
+Проект: Android-приложение **Tesla Cat** (пакет `com.chargewatch`) для мониторинга Tuya-зарядки. Описание — `README.md`, дизайн — `design/README.md`, разбор облака Tuya и модема Huawei с проверками для облачного кода — `docs/CLOUD_REVIEW.md`.
 
 ## Телефон: подключение по Wi-Fi, без кабеля
 
