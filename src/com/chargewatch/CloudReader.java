@@ -90,12 +90,56 @@ final class CloudReader {
         }
     }
 
+    /**
+     * One cloud poll: the station's online flag, then (unless it is offline) its last reported properties.
+     * A failed device call or a missing flag leaves online unknown (null) instead of failing the poll.
+     */
     Reading poll(String current) throws Exception {
         token();
-        JSONObject device = get(devicePath, token);
-        Boolean online = device.has("online") ? device.optBoolean("online") : null;
+        Boolean online = null;
+        try {
+            online = online(get(devicePath, token));
+        } catch (Failure f) {
+            if (f.getMessage().contains(String.valueOf(TRIAL_EXPIRED))) throw f;
+        } catch (IOException ignored) { }
         if (Boolean.FALSE.equals(online)) return new Reading(false, null);
         return new Reading(online, snapshot(get(path, token).getJSONArray("properties"), current, System.currentTimeMillis()));
+    }
+
+    /** Tuya's error code when the IoT Core trial (or paid plan) has run out. */
+    static final int TRIAL_EXPIRED = 28841002;
+
+    static Boolean online(JSONObject device) {
+        for (String key : new String[] {"online", "is_online"}) {
+            Object v = device.opt(key);
+            if (v instanceof Boolean) return (Boolean) v;
+            if ("true".equals(String.valueOf(v))) return true;
+            if ("false".equals(String.valueOf(v))) return false;
+        }
+        return null;
+    }
+
+    /**
+     * Online (1), offline (2) and restart (9) events from the device log, as {type, time} pairs.
+     * The log is not documented as complete; callers treat it as a hint and ignore failures.
+     */
+    List<long[]> powerLog(long from, long to) throws Exception {
+        token();
+        // Query keys must be in this order (sorted) and unencoded, because the signature covers them as written.
+        String query = devicePath + "/logs?end_time=" + to + "&query_type=1&size=50&start_time=" + from + "&type=1,2,9";
+        return logEvents(get(query, token));
+    }
+
+    static List<long[]> logEvents(JSONObject result) {
+        List<long[]> out = new ArrayList<>();
+        JSONArray logs = result.optJSONArray("logs");
+        for (int i = 0; logs != null && i < logs.length(); i++) {
+            JSONObject e = logs.optJSONObject(i);
+            if (e == null) continue;
+            long type = e.optLong("event_id", -1), at = e.optLong("event_time", 0);
+            if ((type == 1 || type == 2 || type == 9) && at > 0) out.add(new long[] {type, at});
+        }
+        return out;
     }
 
     TelemetrySnapshot read(String current) throws Exception {
@@ -133,7 +177,7 @@ final class CloudReader {
         Long at = s.observedAt.get(dp);
         Object v = s.values.get(dp);
         if (at == null || v == null || at <= seen || at < oldest) return false;
-        if (errorState != null) return errorState.equals(String.valueOf(v));
+        if (errorState != null) return errorState.trim().equalsIgnoreCase(String.valueOf(v).trim());
         return v instanceof Number ? ((Number) v).longValue() != 0 : !"0".equals(String.valueOf(v));
     }
 }

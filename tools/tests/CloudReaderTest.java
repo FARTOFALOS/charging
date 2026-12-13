@@ -2,6 +2,7 @@ package com.chargewatch;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.List;
 
 public class CloudReaderTest {
     static int count;
@@ -85,6 +86,28 @@ public class CloudReaderTest {
         check(!CloudReader.newProblem(CloudReader.snapshot(old, "105", now), "10", 0, horizon, null)); // days-old fault on first start
         JSONArray cleared = new JSONArray().put(dp(10, now-1000, 0));
         check(!CloudReader.newProblem(CloudReader.snapshot(cleared, "105", now), "10", 0, horizon, null));
+        check(CloudReader.newProblem(f, "101", 0, horizon, " Error "));            // owner's error state: trimmed, any case
+        // A confirmation poll comes sooner than the ten minutes, never later.
+        scheduler = new CloudSchedule();
+        check(scheduler.begin(0) && !scheduler.result(100, true));
+        scheduler.delay(100, 240000);
+        check(!scheduler.begin(240099) && scheduler.begin(240100));
+        scheduler.delay(240100, 900000);
+        check(!scheduler.begin(840099) && scheduler.begin(840100));
+        // Online flag: either key, booleans or strings; anything else is unknown.
+        check(Boolean.TRUE.equals(CloudReader.online(new JSONObject().put("online", true))));
+        check(Boolean.FALSE.equals(CloudReader.online(new JSONObject().put("is_online", "false"))));
+        check(CloudReader.online(new JSONObject().put("online", JSONObject.NULL)) == null);
+        check(CloudReader.online(new JSONObject()) == null);
+        // Device log: only online, offline and restart events with a time.
+        JSONObject logs = new JSONObject().put("logs", new JSONArray()
+                .put(new JSONObject().put("event_id", 2).put("event_time", 1000))
+                .put(new JSONObject().put("event_id", 7).put("event_time", 2000))
+                .put(new JSONObject().put("event_id", 9).put("event_time", 3000))
+                .put(new JSONObject().put("event_id", 1)));
+        List<long[]> events = CloudReader.logEvents(logs);
+        check(events.size() == 2 && events.get(0)[0] == 2 && events.get(1)[1] == 3000);
+        check(CloudReader.logEvents(new JSONObject()).isEmpty());
         System.out.println("Cloud tests passed: " + count);
     }
 }

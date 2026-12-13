@@ -23,6 +23,8 @@ final class CloudSchedule {
         return true;
     }
     void confirm(long tick) { next = tick + QUICK; }
+    /** Next poll in {@code ms} (a confirmation poll), unless one is already due sooner. */
+    void delay(long tick, long ms) { next = Math.min(next, tick + ms); }
     boolean result(long tick, boolean valid) {
         if (valid) { failures = 0; return false; }
         // A handover can interrupt both LAN and cloud: retry once after 10 s, then keep

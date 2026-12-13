@@ -8,123 +8,190 @@ import java.util.*;
 /**
  * Power outages at home, judged by whether the station is online in Tuya Cloud (or answers on the LAN).
  * The station has no battery: offline usually means the power is off, but it can also mean the modem lost
- * its internet. Tuya marks a Wi-Fi device offline about 2-3 minutes after it goes silent, and we only look
- * every 10 minutes, so every time here is a window, not a moment.
+ * its internet. Every time here is a window, not a moment:
+ * - Tuya marks a Wi-Fi device offline 90-225 s after its last data (60 s heartbeat, 75 s server check,
+ *   two empty checks; support.tuya.com Kd7zavltjyadq, Kavbmrrjbhiq4), and shows it online for that long
+ *   after it died;
+ * - we poll every 10 minutes, and confirm a first "offline" with one more poll a few minutes later, so a
+ *   short modem blip is not reported as an outage.
  */
 final class PowerWatch {
-    /** Tuya: a Wi-Fi device shows offline ~2-3 min after it stops answering (two missed 75 s checks). */
-    static final long TUYA_OFFLINE_DELAY = 150000;
-    /** After power returns the station boots and joins Wi-Fi before its first report. */
-    static final long BOOT_DELAY = 90000;
+    static final long TUYA_OFFLINE_MIN = 90000, TUYA_OFFLINE_MAX = 225000;
+    /** Power on -> station booted, on Wi-Fi and shown online in Tuya. */
+    static final long BOOT_DELAY = 180000;
+    /** Windows wider than this are not used for averages. */
+    static final long PRECISE = 20 * 60000L;
+    static final long OVERDUE_MIN = 6 * 3600000L;
     static final int KEEP = 50;
 
-    enum Event { NONE, LOST, BACK }
+    enum Event { NONE, SUSPECT, LOST, BACK }
 
     static final class Outage {
         long lostFrom, lostTo, backFrom, backTo; // lostFrom 0 = not known; back* 0 = still out
+        int restart = -1;                        // Tuya log "device restart": -1 not read, 0 none, 1 seen
+        boolean overdueSent;
         long lostAt() { return lostFrom == 0 ? lostTo : (lostFrom + lostTo) / 2; }
         long backAt() { return (backFrom + backTo) / 2; }
         boolean done() { return backTo > 0; }
         long duration() { return done() ? Math.max(0, backAt() - lostAt()) : 0; }
+        boolean precise() { return lostFrom > 0 && lostTo - lostFrom <= PRECISE && backTo - backFrom <= PRECISE; }
         JSONObject json() throws Exception {
-            return new JSONObject().put("lf", lostFrom).put("lt", lostTo).put("bf", backFrom).put("bt", backTo);
+            return new JSONObject().put("lf", lostFrom).put("lt", lostTo).put("bf", backFrom).put("bt", backTo)
+                    .put("rs", restart).put("od", overdueSent);
         }
         static Outage of(JSONObject o) {
             Outage x = new Outage();
             x.lostFrom = o.optLong("lf"); x.lostTo = o.optLong("lt"); x.backFrom = o.optLong("bf"); x.backTo = o.optLong("bt");
+            x.restart = o.optInt("rs", -1); x.overdueSent = o.optBoolean("od");
             return x;
         }
     }
 
-    int state;          // 0 unknown, 1 online, -1 offline
-    long lastOnline;    // newest time the station was seen alive
+    int state;          // 0 unknown, 1 online, -2 offline once (waiting for confirmation), -1 outage
+    long lastOnline;    // newest time the station is known to have been alive
+    long suspectAt;     // poll that first saw it offline
     long lastOffline;   // newest poll that saw it offline
     Outage current;     // ongoing outage
     final List<Outage> log = new ArrayList<>(); // finished outages, oldest first
 
     /**
      * One observation. {@code reports} are the station's own report times from this poll (may be empty).
-     * Returns LOST when the station has just gone offline, BACK when it has just come back.
+     * {@code cloud}: true for a Tuya Cloud answer (online lags reality), false for a LAN frame (exact).
      */
-    Event update(long now, boolean online, Collection<Long> reports) {
+    Event update(long now, boolean online, Collection<Long> reports, boolean cloud) {
         if (online) {
+            long alive = cloud ? now - TUYA_OFFLINE_MAX : now;
+            for (Long r : reports) if (r != null && r <= now && r > alive) alive = r;
             Event e = Event.NONE;
             if (state == -1 && current != null) {
+                // Back after the last "offline" poll minus boot time, and no later than its first new report.
                 long first = Long.MAX_VALUE;
-                for (Long r : reports) if (r != null && r > lastOffline && r <= now && r < first) first = r;
-                // Power came back after the last offline poll (minus boot time) and before the first new report.
+                if (cloud) for (Long r : reports) if (r != null && r > lastOffline && r <= now && r < first) first = r;
                 long to = first == Long.MAX_VALUE ? now : first;
-                long from = Math.max(current.lostTo, lastOffline - BOOT_DELAY);
-                if (first != Long.MAX_VALUE) from = Math.max(from, first - BOOT_DELAY);
                 current.backTo = to;
-                current.backFrom = Math.min(from, to);
+                current.backFrom = Math.min(to, Math.max(current.lostTo, lastOffline - BOOT_DELAY));
                 log.add(current);
                 while (log.size() > KEEP) log.remove(0);
                 current = null;
                 e = Event.BACK;
             }
             state = 1;
-            if (now > lastOnline) lastOnline = now;
+            suspectAt = 0;
+            if (alive > lastOnline) lastOnline = alive;
             return e;
         }
         lastOffline = now;
         if (state == -1) return Event.NONE;
-        long from = lastOnline;
-        for (Long r : reports) if (r != null && r > from && r <= now) from = r;
+        if (state != -2) { state = -2; suspectAt = now; return Event.SUSPECT; }
         Outage o = new Outage();
-        o.lostTo = Math.max(from, now - TUYA_OFFLINE_DELAY);
-        o.lostFrom = from;
+        o.lostFrom = lastOnline;
+        o.lostTo = Math.max(lastOnline, suspectAt - TUYA_OFFLINE_MIN);
         current = o;
         state = -1;
         return Event.LOST;
     }
 
-    /** Average length of the last finished outages, or 0 with fewer than two. */
-    long typicalOutage() {
-        int n = 0; long sum = 0;
-        for (int i = log.size() - 1; i >= 0 && n < 5; i--) { sum += log.get(i).duration(); n++; }
-        return n >= 2 ? sum / n : 0;
+    /**
+     * Narrow the newest outage with Tuya's device log (type 1 online, 2 offline, 9 restart).
+     * Each entry is {type, event_time}. Times outside the outage are ignored.
+     */
+    void refine(Outage o, List<long[]> events) {
+        if (o == null || events == null) return;
+        long backEnd = o.backTo == 0 ? Long.MAX_VALUE : o.backTo, offline = 0;
+        for (long[] e : events)  // Tuya's own "offline" for this outage: the last one before our offline polls ended
+            if (e[0] == 2 && e[1] >= o.lostFrom && e[1] <= lastOffline && e[1] > offline) offline = e[1];
+        long online = Long.MAX_VALUE;
+        boolean restart = false;
+        for (long[] e : events) {
+            if (e[0] == 1 && e[1] > Math.max(o.lostFrom, offline) && e[1] <= backEnd && e[1] < online) online = e[1];
+            if (e[0] == 9 && e[1] > o.lostFrom && e[1] <= backEnd) restart = true;
+        }
+        if (offline > 0) { // went silent 90-225 s before Tuya called it offline
+            long from = Math.max(o.lostFrom, offline - TUYA_OFFLINE_MAX), to = Math.min(o.lostTo, offline - TUYA_OFFLINE_MIN);
+            if (from <= to) { o.lostFrom = from; o.lostTo = to; }
+        }
+        if (online != Long.MAX_VALUE && o.done()) { // reconnects within seconds of booting
+            long to = Math.min(o.backTo, online), from = Math.max(o.backFrom, online - BOOT_DELAY);
+            if (from <= to) { o.backFrom = from; o.backTo = to; }
+        }
+        o.restart = restart ? 1 : 0;
     }
 
-    /** Average time with power between finished outages, or 0 with fewer than two gaps. */
+    /** True once per outage when it lasts much longer than usual: the modem may be off or asleep. */
+    boolean overdue(long now) {
+        if (current == null || current.overdueSent) return false;
+        long limit = Math.max(OVERDUE_MIN, 2 * typicalOutage());
+        if (now - current.lostAt() < limit) return false;
+        current.overdueSent = true;
+        return true;
+    }
+
+    private static long median(List<Long> v) {
+        if (v.size() < 2) return 0;
+        Collections.sort(v);
+        int n = v.size();
+        return n % 2 == 1 ? v.get(n / 2) : (v.get(n / 2 - 1) + v.get(n / 2)) / 2;
+    }
+
+    /** Median length of the last precise outages, or 0 with fewer than two. */
+    long typicalOutage() {
+        List<Long> v = new ArrayList<>();
+        for (int i = log.size() - 1; i >= 0 && v.size() < 5; i--) if (log.get(i).precise()) v.add(log.get(i).duration());
+        return median(v);
+    }
+
+    /** Median time with power between precise outages, or 0 with fewer than two gaps. */
     long typicalUptime() {
-        int n = 0; long sum = 0;
-        for (int i = log.size() - 1; i >= 1 && n < 5; i--) {
+        List<Long> v = new ArrayList<>();
+        for (int i = log.size() - 1; i >= 1 && v.size() < 5; i--) {
+            if (!log.get(i).precise() || !log.get(i - 1).precise()) continue;
             long gap = log.get(i).lostAt() - log.get(i - 1).backAt();
-            if (gap > 0) { sum += gap; n++; }
+            if (gap > 0 && gap < 48 * 3600000L) v.add(gap);
         }
-        return n >= 2 ? sum / n : 0;
+        return median(v);
     }
 
     String lostText(long now) {
         Outage o = current;
         StringBuilder s = new StringBuilder("Станция пропала из облака Tuya, вероятно, нет света. ");
-        s.append(o.lostFrom == 0 ? "Свет пропал до " + hm(o.lostTo) : window("Свет пропал", o.lostFrom, o.lostTo)).append('.');
+        s.append(o.lostFrom == 0 ? "Свет пропал до " + hm(o.lostTo, now) : window("Свет пропал", o.lostFrom, o.lostTo, now)).append('.');
         if (!log.isEmpty()) {
             long up = o.lostAt() - log.get(log.size() - 1).backAt();
-            if (up > 0) s.append(" Свет был ").append(dur(up)).append('.');
+            if (up > 0 && up < 48 * 3600000L) s.append(" Свет был ").append(dur(up)).append('.');
         }
         long typical = typicalOutage();
         if (typical > 0) s.append(" Обычно отключение длится ").append(dur(typical))
-                .append(", ориентировочно свет вернётся около ").append(hm(o.lostAt() + typical)).append('.');
+                .append(", ориентировочно свет вернётся около ").append(hm(o.lostAt() + typical, now)).append('.');
+        s.append(" Если пропал только интернет модема, это выглядит так же.");
         return s.toString();
     }
 
-    String backText() {
+    String backText(long now) {
         Outage o = log.get(log.size() - 1);
-        StringBuilder s = new StringBuilder(window("Свет вернулся", o.backFrom, o.backTo)).append('.');
+        StringBuilder s = new StringBuilder(window("Свет вернулся", o.backFrom, o.backTo, now)).append('.');
         if (o.lostFrom > 0) s.append(" Без света ").append(dur(o.duration())).append('.');
+        if (o.restart == 1) s.append(" По журналу Tuya станция перезагружалась, значит, пропадало питание.");
         long typical = typicalUptime();
         if (typical > 0) s.append(" Обычно свет держится ").append(dur(typical))
-                .append(", следующее отключение ориентировочно около ").append(hm(o.backAt() + typical)).append('.');
+                .append(", следующее отключение ориентировочно около ").append(hm(o.backAt() + typical, now)).append('.');
         return s.toString();
     }
 
-    static String window(String what, long from, long to) {
-        return to - from <= 3 * 60000 ? what + " около " + hm(to) : what + " между " + hm(from) + " и " + hm(to);
+    String overdueText(long now) {
+        return "Станции нет в сети уже " + dur(now - current.lostAt()) + ". Если свет уже есть, возможно, модем Huawei "
+                + "разрядился или уснул: его может понадобиться включить кнопкой.";
     }
 
-    static String hm(long t) { return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(t)); }
+    static String window(String what, long from, long to, long now) {
+        return to - from <= 3 * 60000 ? what + " около " + hm(to, now) : what + " между " + hm(from, now) + " и " + hm(to, now);
+    }
+
+    /** HH:mm, with the date when it is not the same day as {@code now}. */
+    static String hm(long t, long now) {
+        SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.US);
+        boolean today = day.format(new Date(t)).equals(day.format(new Date(now)));
+        return new SimpleDateFormat(today ? "HH:mm" : "dd.MM HH:mm", Locale.US).format(new Date(t));
+    }
 
     static String dur(long ms) {
         long min = Math.max(1, Math.round(ms / 60000.0)), h = min / 60;
@@ -135,7 +202,7 @@ final class PowerWatch {
         try {
             JSONArray a = new JSONArray();
             for (Outage o : log) a.put(o.json());
-            return new JSONObject().put("s", state).put("on", lastOnline).put("off", lastOffline)
+            return new JSONObject().put("s", state).put("on", lastOnline).put("su", suspectAt).put("off", lastOffline)
                     .put("cur", current == null ? JSONObject.NULL : current.json()).put("log", a).toString();
         } catch (Exception e) { return ""; }
     }
@@ -145,7 +212,7 @@ final class PowerWatch {
         if (json == null || json.isEmpty()) return w;
         try {
             JSONObject o = new JSONObject(json);
-            w.state = o.optInt("s"); w.lastOnline = o.optLong("on"); w.lastOffline = o.optLong("off");
+            w.state = o.optInt("s"); w.lastOnline = o.optLong("on"); w.suspectAt = o.optLong("su"); w.lastOffline = o.optLong("off");
             JSONObject cur = o.optJSONObject("cur");
             if (cur != null) w.current = Outage.of(cur);
             JSONArray a = o.optJSONArray("log");
