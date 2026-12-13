@@ -19,9 +19,6 @@ on:
 permissions:
   contents: read
 
-env:
-  RELEASE_BRANCHES: refs/heads/main refs/heads/claude/cloud-power-outages
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -68,7 +65,7 @@ jobs:
           path: build/ChargeWatch.apk
           retention-days: 30
       - name: Release
-        if: steps.build.outputs.signed == 'true' && contains(env.RELEASE_BRANCHES, github.ref)
+        if: steps.build.outputs.signed == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/cloud-power-outages')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: build-${{ github.run_number }}

@@ -11,7 +11,7 @@ bt="$sdk/build-tools/34.0.0"; aj="$sdk/platforms/android-34/android.jar"
 out="$repo/build"; w="$out/apk-linux"
 rm -rf "$w"; mkdir -p "$w/classes" "$w/dex"
 "$bt/aapt2" compile --dir "$repo/res" -o "$w/res.zip"
-"$bt/aapt2" link --manifest "$repo/AndroidManifest.xml" -I "$aj" --version-code "${VERSION_CODE:-1}" \
+"$bt/aapt2" link --manifest "$repo/AndroidManifest.xml" -I "$aj" --version-code "${VERSION_CODE:-1}" --replace-version \
   -o "$w/base.apk" "$w/res.zip"
 find "$repo/src" -name '*.java' > "$w/sources.txt"
 javac -nowarn -encoding UTF-8 --release 8 -classpath "$aj" -d "$w/classes" @"$w/sources.txt"
@@ -28,4 +28,8 @@ fi
 "$bt/apksigner" sign --ks "$ks" --ks-pass "pass:${KEYSTORE_PASS:-android}" --key-pass "pass:${KEY_PASS:-${KEYSTORE_PASS:-android}}" \
   --ks-key-alias "${KEY_ALIAS:-debug}" --out "$out/ChargeWatch.apk" "$w/aligned.apk"
 "$bt/apksigner" verify --print-certs "$out/ChargeWatch.apk" | grep -i "SHA-256 digest" | head -1
+# The manifest carries versionCode="1"; without --replace-version aapt2 keeps it and the updater
+# then refuses every release as "not newer". Fail the build if the code did not land.
+"$bt/aapt2" dump badging "$out/ChargeWatch.apk" | grep -q "versionCode='${VERSION_CODE:-1}'" \
+  || { echo "versionCode in the APK is not ${VERSION_CODE:-1}" >&2; exit 1; }
 echo "BUILT: $out/ChargeWatch.apk"

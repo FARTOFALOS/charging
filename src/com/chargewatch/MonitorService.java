@@ -335,7 +335,13 @@ public class MonitorService extends Service implements Runnable {
         String key = p.getString(Prefs.KEY, ""), version = p.getString(Prefs.VERSION, "auto").trim();
         long lastOk = SystemClock.elapsedRealtime(), lastScan = 0;
         boolean offlineAlerted = false, cloudAlerted = false; restoreSession();
-        power = PowerWatch.load(p.getString(POWER_WATCH, ""));
+        String powerRaw = p.getString(POWER_WATCH, "");
+        power = PowerWatch.load(powerRaw);
+        if (!powerRaw.isEmpty()) {
+            // A journal that does not parse would be replaced by an empty one on the next save; keep a copy.
+            try { new JSONObject(powerRaw); }
+            catch (Exception e) { p.edit().putString(POWER_WATCH + "_bad", powerRaw).apply(); }
+        }
         if (Prefs.flag(this, CloudSettings.ON)) {
             try {
                 cloud = new CloudReader(Prefs.str(this, CloudSettings.ID), CloudSettings.decrypt(this),

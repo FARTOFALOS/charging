@@ -35,7 +35,7 @@ if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
 # versionCode: $env:VERSION_CODE, like tools/build.sh (default 1). Android refuses a lower one over release build-N,
 # so set N itself to reinstall over it; a higher value blocks every release numbered below it.
 $versionCode = if ($env:VERSION_CODE) { $env:VERSION_CODE } else { '1' }
-& "$BT\aapt2.exe" link --manifest $manifest -I $AJ --version-code $versionCode -o "$W\base.apk" "$W\res.zip"
+& "$BT\aapt2.exe" link --manifest $manifest -I $AJ --version-code $versionCode --replace-version -o "$W\base.apk" "$W\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 failed' }
 
 # 2. compile Java
