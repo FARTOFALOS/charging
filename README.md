@@ -149,6 +149,7 @@ Wi-Fi зарядной станцией на платформе Tuya и **сра
 | `src/com/chargewatch/Telegram.java` | необязательные тревоги в Telegram |
 | `src/com/chargewatch/Prefs.java` | настройки и их значения по умолчанию |
 | `src/com/chargewatch/MainActivity.java` | пять вкладок: Пульт, Графики, История, Деньги, Ещё |
+| `src/com/chargewatch/Updater.java`, `UpdateLogic.java`, `UpdateFileProvider.java` | обновление из релизов GitHub: проверка, загрузка, сверка подписи, передача установщику Android |
 | `tools/TuyaProbe.java` | проверка подключения с ПК (только чтение) |
 | `tools/TuyaCloud.java` | запрос данных устройства через облачный API Tuya (только GET) |
 | `build.ps1` | сборка APK без Gradle: aapt2 (с ресурсами `res/`) → javac → d8 → zipalign → apksigner |
@@ -227,6 +228,36 @@ adb shell am start -n com.chargewatch.preview/com.chargewatch.MainActivity --es 
 .\tools\tests\test-protocol.ps1
 .\tools\tests\test-logic.ps1
 ```
+
+## Обновление приложения
+
+Tesla Cat обновляется из релизов GitHub без компьютера.
+
+- **Проверка.** При открытии приложение не чаще раза в 6 часов запрашивает последний релиз
+  (`https://api.github.com/repos/FARTOFALOS/charging/releases/latest`). Кнопка «Ещё → Настройки → Проверить
+  обновление» проверяет сразу и пишет результат под собой. Если номер релиза `build-N` больше `versionCode`
+  установленной сборки, приложение спрашивает «Доступна версия build-N. Установить?».
+- **Загрузка.** `ChargeWatch.apk` из релиза скачивается только по HTTPS с `github.com` и файловых серверов
+  `*.githubusercontent.com`: не больше 5 перенаправлений и 50 МБ, размер должен совпасть с указанным в релизе.
+- **Подпись.** Перед установкой приложение сверяет имя пакета и SHA-256 сертификата подписи файла с установленной
+  копией. Сборку с другим ключом Android поверх не поставит, поэтому такой файл удаляется с сообщением «Подпись не
+  совпадает».
+- **Установка.** Установку всегда подтверждает пользователь в системном окне Android. В первый раз Android
+  попросит разрешить Tesla Cat «Установку неизвестных приложений». Приложение откроет этот экран и продолжит
+  установку после возврата.
+
+Релизы публикует `.github/workflows/apk.yml`. CI ставит каждой сборке `versionCode`, равный номеру запуска N, а
+сборки веток `main` и `claude/cloud-power-outages` публикует как релиз `build-N` с файлом `ChargeWatch.apk` на
+странице [Releases](https://github.com/FARTOFALOS/charging/releases). Релиз появляется, только если в репозитории заданы
+четыре секрета с ключом, которым подписана копия на телефоне (`debug.keystore` из `build.ps1`):
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Без них CI
+подписывает APK временным ключом, и релиз не создаётся.
+
+`build.ps1` по умолчанию собирает `versionCode` 1, а Android не ставит сборку с меньшим номером поверх большей.
+Чтобы поставить локальную сборку поверх релиза `build-N`, соберите её с тем же номером: `$env:VERSION_CODE = N`
+перед `.\build.ps1`. Равный номер Android переустанавливает, а следующие релизы останутся новее и будут
+предложены. Не задавайте номер больше последнего релиза: релизы с меньшим номером на телефон уже не встанут.
+Версия `-Preview` обновления не проверяет.
 
 ## Карта DP (по данным облака Tuya для зарядки feyree, product_id `ebdm8ax35pgodi2s`)
 
