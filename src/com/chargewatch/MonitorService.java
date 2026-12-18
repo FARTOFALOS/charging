@@ -1488,7 +1488,6 @@ public class MonitorService extends Service implements Runnable {
             }
             in.amps = t.number(dpCur, Prefs.num(this, Prefs.CURRENT_SCALE), wall);
             in.charging = "charing".equals(String.valueOf(t.values.get(dpState))) && in.amps >= Prefs.num(this, Prefs.THRESHOLD);
-            in.manualHold = Prefs.flag(this, Prefs.MANUAL_HOLD);
             in.limitReached = stopDue;
             in.fault = faultBits != 0 || errorActive;
             // Counting or dropping (sagSince), holding or restoring (sagActive). Not sagCommandId: a queued sag command that a

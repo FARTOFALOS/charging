@@ -24,6 +24,7 @@ public class ConstantPowerTest {
         long t = 10_000_000L;
         double u0 = 198, r, noise;
         boolean follow = true, feed = true, apply = true;
+        double gap;   // the car takes the setpoint minus this many amps (owner 18.12: set 28 A, the car follows with a gap)
         int pending = -1;
         long applyAt;
         final List<long[]> cmds = new ArrayList<>();   // {time, from, to}
@@ -37,7 +38,7 @@ public class ConstantPowerTest {
                 t += 1000;
                 if (pending >= 0 && t >= applyAt) {
                     in.set = pending;
-                    if (follow) in.amps = pending;
+                    if (follow) in.amps = Math.max(0, pending - gap);
                     pending = -1;
                     in.busy = false;
                 }
@@ -56,8 +57,13 @@ public class ConstantPowerTest {
             for (int i = Math.max(1, from + 1); i < cmds.size(); i++) min = Math.min(min, cmds.get(i)[0] - cmds.get(i - 1)[0]);
             return min;
         }
-        boolean singleSteps() {
-            for (long[] c : cmds) if (Math.abs(c[2] - c[1]) != 1) return false;
+        boolean singleSteps() { return stepsWithin(1); }
+        /** Every command moves the setpoint by 1 A, or by 2 A at most when it comes down. */
+        boolean stepsWithin(int down) {
+            for (long[] c : cmds) {
+                long d = c[2] - c[1];
+                if (d != 1 && !(d < 0 && d >= -down)) return false;
+            }
             return true;
         }
         int maxSet() { int m = in.set; for (long[] c : cmds) m = (int) Math.max(m, c[2]); return m; }
@@ -117,7 +123,7 @@ public class ConstantPowerTest {
         sag.u0 = 222;
         sag.run(10 * 60000);
         check(sag.in.set == 18, "voltage 198 → 222 V: 20 A comes down to 18 A (got " + sag.in.set + ")");
-        check(sag.commandsSince(mark) == 2 && sag.singleSteps(), "down in two single steps");
+        check(sag.commandsSince(mark) == 2 && sag.singleSteps(), "down in two single steps (the excess is under 2 A)");
         check(sag.minInterval(mark) >= 60000, "fine steps down at most once a minute");
 
         // --- a far target: one step per minute (owner 18.12), never above the station
@@ -231,14 +237,11 @@ public class ConstantPowerTest {
                 && hand.last.text.endsWith("пауза: ток задан вручную"), "current set by hand: paused, no command");
         hand.in.paused = false;
         check(once(hand) == ConstantPower.Reason.STEP, "resumed: acts again");
-        Sim stop = warm(198, 18, 4.0);
-        stop.in.manualHold = true;
-        check(once(stop) == ConstantPower.Reason.MANUAL_STOP && stop.cmds.isEmpty(), "manual stop hold: no command");
         Sim busy = warm(198, 18, 4.0);
         busy.in.busy = true;
         check(once(busy) == ConstantPower.Reason.BUSY && busy.cmds.isEmpty(), "manual priority or a command in flight: waits");
         Sim outside = warm(198, 20, 4.0);
-        outside.in.set = 10;   // the sag protection or the Tuya app changed it
+        outside.in.set = 10; outside.in.amps = 10;   // the sag protection or the Tuya app changed it
         check(once(outside) == ConstantPower.Reason.WAIT, "a setpoint changed by someone else restarts the step interval");
         outside.run(60000);
         check(outside.cmds.size() == 1 && outside.cmds.get(0)[2] == 11, "then climbs back 1 A at a time");
@@ -302,14 +305,54 @@ public class ConstantPowerTest {
         check(low.cmds.isEmpty() && low.last.reason == ConstantPower.Reason.LOW_GRID
                 && low.last.text.endsWith("сеть 193 В ниже 195 В — не повышаю"), "193 V: does not raise");
         Sim lowDown = warm(193, 18, 3.0);
-        check(once(lowDown) == ConstantPower.Reason.STEP && lowDown.cmds.get(0)[2] == 17, "193 V and a lower target: goes down");
+        check(once(lowDown) == ConstantPower.Reason.STEP && lowDown.cmds.get(0)[2] == 16, "193 V and a lower target (2.5 A too much): goes down by 2 A");
 
-        // --- the car takes less than set: raising adds nothing
+        // --- the car takes less than set, and follows a higher setpoint with a gap (owner 18.12, screenshot 13:30:
+        // set 25 A, the car 17.3 A, 203 V, target 4.2 kW; by hand 28 A gives more): the setpoint goes up until the real current fits
+        Sim gp = warm(203, 25, 4.2);
+        gp.gap = 7.7; gp.in.amps = 17.3;
+        gp.run(15 * 60000);
+        check(gp.in.set == 28 && gp.cmds.size() == 3 && gp.singleSteps(),
+                "gap 7.7 A, 25 A set, car 17.3 A, 4.2 kW at 203 V: raised 25 → 28 A in three single steps (got " + gp.in.set + ")");
+        check(gp.last.reason == ConstantPower.Reason.ON_TARGET && "Цель 4,2 кВт · держу 20,3 А при установке 28 А".equals(gp.last.text),
+                "then holds: «держу 20,3 А при установке 28 А» (got «" + gp.last.text + "»)");
+        check(gp.minInterval(0) >= 60000, "raises at least a minute apart");
+        gp.u0 = 225;   // the grid recovers: the car would take more than the target
+        gp.run(15 * 60000);
+        check(gp.in.set == 27, "grid 225 V (need 18.7 A, car 20.3 A): one step down to 27 A, then inside the dead band (got " + gp.in.set + ")");
+        Sim startup = warm(203, 25, 4.2);
+        startup.in.amps = 3;   // the car is still ramping up after a start: an early reading never exceeds a step per minute
+        startup.gap = 7.7;
+        startup.run(60000);
+        check(startup.cmds.size() <= 1, "a reading far below the need still moves one step per minute");
+
+        // --- the grid recovers and the car takes everything it is given (owner 18.12): comes down, 2 A while far, then 1 A
+        Sim full = warm(203, 28, 4.2);
+        full.gap = 7.7; full.in.amps = 20.3;
+        full.gap = 0; full.in.amps = 28;   // the car lets go of its limit: the real current jumps to the setpoint
+        full.run(10 * 60000);
+        check(full.in.set == 21 && full.stepsWithin(2) && full.minInterval(0) >= 60000,
+                "car jumps 20 → 28 A, need 20.7 A: 28 → 26 → 24 → 22 → 21 A, a minute apart (got " + full.in.set + ", " + full.cmds.size() + " commands)");
+        check(full.cmds.get(0)[2] == 26, "the first drop is 2 A");
+
+        // --- a car that limits itself (end of charge, its own limit): five raises that add nothing, then it stops raising
         Sim car = warm(200, 20, 4.6);
         car.follow = false; car.in.amps = 14;
+        car.run(8 * 60000);
+        check(car.cmds.size() == 5 && car.in.set == 25 && car.last.reason == ConstantPower.Reason.CAR_LIMITED
+                && car.last.text.endsWith("машина берёт 14,0 А при установке 25 А") && car.last.level == ConstantPower.WARN,
+                "car stays at 14 A: five futile raises, then «машина берёт 14,0 А при установке 25 А» (got " + car.cmds.size() + ", «" + car.last.text + "»)");
         car.run(5 * 60000);
-        check(car.cmds.isEmpty() && car.last.reason == ConstantPower.Reason.CAR_LIMITED
-                && car.last.text.endsWith("машина берёт 14,0 из 20 А"), "car limits itself: does not raise");
+        check(car.cmds.size() == 5, "and it does not raise within 10 minutes");
+        car.run(10 * 60000);
+        check(car.cmds.size() == 6, "then one more probe (got " + car.cmds.size() + ")");
+        Sim wakes = warm(200, 20, 4.6);
+        wakes.follow = false; wakes.in.amps = 14;
+        wakes.run(8 * 60000);
+        wakes.follow = true; wakes.in.amps = 23;
+        wakes.run(20 * 60000);
+        check(wakes.cmds.size() == 5 && wakes.in.set == 25 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
+                "the car takes 23 A again (need 23 A): the warning goes, regulation holds (set " + wakes.in.set + ", " + wakes.cmds.size() + " commands)");
 
         // --- a refused command: waits 5 minutes before trying again
         Sim refused = warm(198, 18, 4.0);
@@ -340,11 +383,11 @@ public class ConstantPowerTest {
                 f.run(5 * 60000);
             }
             sent += f.cmds.size();
-            if (!f.singleSteps()) bad++;
+            if (!f.stepsWithin(2)) bad++;
             for (long[] c : f.cmds) if (c[2] < 8 || c[2] > cap || !startInside) bad++;
             if (f.minInterval(0) < 60000) bad++;
         }
-        check(bad == 0, "300 random runs: every command is ±1 A, within [8 A, line limit], a minute or more apart (bad " + bad + ")");
+        check(bad == 0, "300 random runs: every command is +1 A or -1..2 A, within [8 A, line limit], a minute or more apart (bad " + bad + ")");
         check(sent > 300, "random runs did regulate (" + sent + " commands)");
 
         System.out.println(failures == 0 ? "ConstantPowerTest: all " + checks + " checks passed"

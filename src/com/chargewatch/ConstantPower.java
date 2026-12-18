@@ -18,9 +18,14 @@ import java.util.Locale;
  * - Dead band ±0.65 A around the setpoint (half a step plus 0.15 A), so a voltage on the edge does not toggle it.
  * - At most one step per minute (the owner's word 18.12: «подстраивать не часто, раз в минуту»), so every step is
  *   decided only on readings taken under the present setpoint. A 4 A change takes 4 minutes; that is the owner's choice.
- * - No raise while the car takes ≥ 2 A less than set (more would not add power) or the voltage (the median, and the
- *   newest reading) is below the sag threshold; yields to «Защита от просадки»; holds without fresh data, when not
- *   charging, after a manual current (paused until resumed), after a manual stop, at a limit stop, on a station fault,
+ * - The reference is the current the car really takes, not the setpoint: a car takes less than set (owner 18.12: set 28 A,
+ *   the car follows with a gap), so the setpoint is raised until the real current reaches P / U. A car that sags
+ *   to ~14 A lets a raise of 1-2 A through (owner 18.12); only when five raises in a row added less than 0.3 A each is the
+ *   car taken to limit itself (end of charge): no raise for 10 minutes, then one more probe. When the grid recovers and
+ *   the car takes everything it is given, the real current is above P / U: the setpoint comes down, by 2 A at a time
+ *   while the excess is 2 A or more (a drop of 2 A is safe for the station; 16 → 8 A at once tripped it), else by 1 A. No raise either while the voltage (the median, and the newest reading) is below
+ *   the sag threshold; yields to «Защита от просадки»; holds without fresh data, when not charging, after a manual
+ *   current (paused until resumed), at a limit stop, on a station fault,
  *   around a scheduled start or stop (the schedule skips its minute when the queue is busy), read-only and away from home.
  */
 final class ConstantPower {
@@ -38,8 +43,11 @@ final class ConstantPower {
     static final double FAR_A = 2.0;
     /** A step only when the exact need is this far from the setpoint: half a step plus 0.15 A of hysteresis. */
     static final double DEADBAND_A = 0.65;
-    /** The car takes at least this much less than set: it limits itself, a higher setpoint adds nothing. */
-    static final double CAR_SLACK_A = 2.0;
+    /** A raise that adds less than this to the real current is futile; FUTILE_MAX of them in a row: the car limits itself. */
+    static final double RAISE_GAIN_A = 0.3;
+    static final int FUTILE_MAX = 5;
+    /** After that, no raise for this long, then one probe. */
+    static final long PROBE_MS = 10 * 60000L;
     /** After a command the station refused or did not confirm. */
     static final long RETRY_MS = 5 * 60000L;
     static final int STEP_A = 1;
@@ -47,7 +55,7 @@ final class ConstantPower {
 
     enum Reason {
         OFF, NO_TARGET, PAUSED, NO_LIMIT, REMOTE, OBSERVE_ONLY, NO_CONTROL, NO_RANGE, LIMIT_BELOW_MIN, STALE, IDLE,
-        MANUAL_STOP, LIMIT_STOP, FAULT, OUT_OF_RANGE, ABOVE_LIMIT, SAG, BUSY, SCHEDULE, RETRY, FILTERING,
+        LIMIT_STOP, FAULT, OUT_OF_RANGE, ABOVE_LIMIT, SAG, BUSY, SCHEDULE, RETRY, FILTERING,
         AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP
     }
 
@@ -67,7 +75,6 @@ final class ConstantPower {
         int set = -1;                    // setpoint on the station, A (-1: unknown)
         boolean charging;                // state "charing" and the current at or above the alarm threshold
         double amps = Double.NaN;        // current the car takes, A
-        boolean manualHold;              // a manual (or limit) stop holds automation until a manual start
         boolean limitReached;            // energy or percent limit: a stop is due
         boolean fault;                   // station fault bits or the error state
         boolean sag;                     // «Защита от просадки» is acting or about to
@@ -100,6 +107,10 @@ final class ConstantPower {
     private boolean retrying;
     private int failedAmps = -1;
     private double volts = Double.NaN;
+    private boolean pendingUp;
+    private int pendingTo = -1, futile;
+    private double pendingAmps = Double.NaN;
+    private long probeAt;
 
     /** A voltage reading of the station (V) at monotonic time t (ms). Repeats and impossible values are ignored. */
     void voltage(long t, double v) {
@@ -139,6 +150,13 @@ final class ConstantPower {
             // Any change of the setpoint (ours confirmed, the protection's, the owner's) restarts the step interval.
             if (lastSet >= 0) { changed = true; changedAt = now; }
             lastSet = in.set;
+            if (in.set != pendingTo) pendingUp = false;
+        }
+        if (pendingUp && in.fresh && in.set == pendingTo && Double.isFinite(in.amps) && changed && now - changedAt >= HOLD_MS) {
+            // The raise has been under the station for a minute: did the car take more?
+            futile = in.amps - pendingAmps < RAISE_GAIN_A ? futile + 1 : 0;
+            if (futile >= FUTILE_MAX) probeAt = now + PROBE_MS;
+            pendingUp = false;
         }
         String head = head(in.targetKw);
         if (!in.on) { retrying = false; return new Decision(Reason.OFF, -1, "", QUIET); }
@@ -154,7 +172,6 @@ final class ConstantPower {
             return quiet(Reason.LIMIT_BELOW_MIN, head + " · предел линии " + cap + " А ниже минимума станции " + in.min + " А", WARN);
         if (!in.fresh || in.set < 0) { samples.clear(); return quiet(Reason.STALE, head + " · нет свежих данных", QUIET); }
         if (!in.charging) { samples.clear(); return quiet(Reason.IDLE, head + " · ждёт зарядки", QUIET); }
-        if (in.manualHold) return quiet(Reason.MANUAL_STOP, head + " · пауза после ручной остановки", QUIET);
         if (in.limitReached) return quiet(Reason.LIMIT_STOP, head + " · лимит достигнут, жду остановки", QUIET);
         if (in.fault) return quiet(Reason.FAULT, head + " · станция сообщает неисправность", WARN);
         if (in.set < in.min || in.set > in.max)
@@ -171,25 +188,35 @@ final class ConstantPower {
         double watts = in.targetKw * 1000;
         if (!Double.isFinite(volts)) return quiet(Reason.FILTERING, head + " · измеряю сеть", QUIET);
         double need = watts / volts;
-        boolean far = Math.abs(need - in.set) >= FAR_A;
+        // What the car takes now; the setpoint only when the reading is missing.
+        double ref = Double.isFinite(in.amps) ? in.amps : in.set;
+        boolean far = Math.abs(need - ref) >= FAR_A;
         int want;
-        if (need >= in.set + DEADBAND_A) {
+        if (need >= ref + DEADBAND_A) {
             if (in.set >= cap)
                 return quiet(Reason.AT_MAX, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : ""), WARN);
             // The median lags while ramping: the newest reading (taken under the present setpoint) must be above too.
             double low = Math.min(volts, samples.get(samples.size() - 1).v);
             if (Double.isFinite(in.sagV) && low < in.sagV)
                 return quiet(Reason.LOW_GRID, head + " · сеть " + Math.round(low) + " В ниже " + Math.round(in.sagV) + " В — не повышаю", WARN);
-            if (Double.isFinite(in.amps) && in.amps < in.set - CAR_SLACK_A)
-                return quiet(Reason.CAR_LIMITED, head + " · машина берёт " + one(in.amps) + " из " + in.set + " А", WARN);
+            if (futile >= FUTILE_MAX) {
+                if (now < probeAt)
+                    return quiet(Reason.CAR_LIMITED, head + " · машина берёт " + one(in.amps) + " А при установке " + in.set + " А", WARN);
+                futile = FUTILE_MAX - 1;   // one more probe
+            }
             want = in.set + STEP_A;
-        } else if (need <= in.set - DEADBAND_A) {
+        } else if (need <= ref - DEADBAND_A) {
             if (in.set <= in.min) return quiet(Reason.AT_MIN, head + " · минимум станции " + in.min + " А", WARN);
-            want = in.set - STEP_A;
-        } else return quiet(Reason.ON_TARGET, head + " · держу " + in.set + " А", NORMAL);
+            futile = 0;
+            want = Math.max(in.min, in.set - (ref - need >= FAR_A ? 2 * STEP_A : STEP_A));
+        } else {
+            futile = 0;
+            return quiet(Reason.ON_TARGET, head + " · держу " + (Math.abs(ref - in.set) >= 1 ? one(ref) + " А при установке " + in.set : String.valueOf(in.set)) + " А", NORMAL);
+        }
         long interval = far ? RAMP_MS : HOLD_MS;
         if (changed && now - changedAt < interval)
             return quiet(Reason.WAIT, head + " · " + in.set + " → " + want + " А через " + seconds(changedAt + interval - now), NORMAL);
+        pendingUp = want > in.set; pendingTo = want; pendingAmps = in.amps;
         return new Decision(Reason.STEP, want, head + " · " + in.set + " → " + want + " А", NORMAL);
     }
 
