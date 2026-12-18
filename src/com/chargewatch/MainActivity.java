@@ -1699,8 +1699,7 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) { }
         });
         String state = paused ? "Сейчас на паузе: ток задан вручную.\n\n" : "";
-        layout.addView(tv(state + "Ток меняется сам, от " + min + " до " + cap + " А, не чаще раза в минуту: вверх по 1 А (машина берёт меньше установки, зазор нормален), вниз сразу на весь избыток. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
-                + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока даёт машине запас, режим продолжает держать цель.",
+        layout.addView(tv(state + "Цель — максимум: больше неё машина не возьмёт при любых запросах. Ток меняется сам, от " + min + " до " + cap + " А, не чаще раза в минуту: вверх по 1 А, вниз сразу на весь избыток; при просадке сети ток поднимается. Только по домашнему Wi-Fi.",
                 12, MUTED, false), lp(-1, -2, 0, 10, 0, 0));
         show.run();
         ScrollView scroll = new ScrollView(this);

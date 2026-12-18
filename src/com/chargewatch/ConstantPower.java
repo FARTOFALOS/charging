@@ -87,7 +87,7 @@ final class ConstantPower {
         boolean limitReached;            // energy or percent limit: a stop is due
         boolean fault;                   // station fault bits or the error state
         boolean sag;                     // «Защита от просадки» is acting or about to
-        double sagV = Double.NaN;        // its threshold: below it this mode never raises the current
+        double sagV = Double.NaN;        // its threshold (shown only; the mode raises below it too, owner 19.12)
         boolean busy;                    // a command is queued or being verified, or a manual one has priority
         boolean schedule;                // a scheduled start or stop is due within a minute: it needs a free queue
     }
@@ -228,10 +228,8 @@ final class ConstantPower {
         } else if (need >= ref + DEADBAND_A) {
             if (in.set >= cap)
                 return quiet(Reason.AT_MAX, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : ""), WARN);
-            // The median lags while ramping: the newest reading (taken under the present setpoint) must be above too.
-            double low = Math.min(volts, samples.get(samples.size() - 1).v);
-            if (Double.isFinite(in.sagV) && low < in.sagV)
-                return quiet(Reason.LOW_GRID, head + " · сеть " + Math.round(low) + " В ниже " + Math.round(in.sagV) + " В — не повышаю", WARN);
+            // No "below the sag threshold: do not raise" rule any more (owner 19.12): raising the current on a sag is the
+            // whole point of the mode; the kW ceiling and the line limit bound it.
             if (in.taper)
                 return quiet(Reason.TAPER, head + " · машина почти заряжена: берёт " + one(in.amps) + " А, не повышаю", NORMAL);
             if (in.set + STEP_A > kwCap)

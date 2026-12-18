@@ -202,9 +202,7 @@ public class ConstantPowerTest {
         Sim weaker = new Sim();
         weaker.u0 = 240; weaker.r = 3.0; weaker.in.set = 10; weaker.in.amps = 10; weaker.in.targetKw = 4.5;
         weaker.run(30 * 60000);
-        check(weaker.maxSet() == 16, "very weak line (3 V/A): stops at 16 A, one step past 195 V at most (got " + weaker.maxSet() + ")");
-        check(weaker.last.reason == ConstantPower.Reason.LOW_GRID && weaker.last.text.contains("— не повышаю"),
-                "very weak line: says the grid is too low to raise");
+        check(weaker.maxSet() <= 32 && weaker.maxSet() > 16, "very weak line (3 V/A): keeps raising below 195 V, within the station (max " + weaker.maxSet() + ")");
 
         // --- stale data stops the regulator and forgets the readings
         Sim stale = warm(198, 18, 4.0);
@@ -311,11 +309,10 @@ public class ConstantPowerTest {
         Sim range = warm(198, 6, 4.0);
         check(once(range) == ConstantPower.Reason.OUT_OF_RANGE && range.cmds.isEmpty(), "setpoint outside the station range: holds");
 
-        // --- below the sag threshold: never up, down still allowed
+        // --- below the sag threshold the mode still raises (owner 19.12): 4.0 kW at 193 V needs 20.7 A, ceiling 20 A
         Sim low = warm(193, 18, 4.0);
         low.run(5 * 60000);
-        check(low.cmds.isEmpty() && low.last.reason == ConstantPower.Reason.LOW_GRID
-                && low.last.text.endsWith("сеть 193 В ниже 195 В — не повышаю"), "193 V: does not raise");
+        check(low.in.set == 20, "193 V: raises 18 → 20 A (got " + low.in.set + ")");
         Sim lowDown = warm(193, 18, 3.0);
         check(once(lowDown) == ConstantPower.Reason.STEP && lowDown.cmds.get(0)[2] == 16, "193 V and a lower target (need 15.5 A, 18 set): drops at once by the excess, to 16 A");
 
