@@ -63,7 +63,7 @@ final class ConstantPower {
     enum Reason {
         OFF, NO_TARGET, PAUSED, NO_LIMIT, REMOTE, OBSERVE_ONLY, NO_CONTROL, NO_RANGE, LIMIT_BELOW_MIN, STALE, IDLE,
         LIMIT_STOP, FAULT, OUT_OF_RANGE, ABOVE_LIMIT, SAG, BUSY, SCHEDULE, RETRY, FILTERING,
-        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET, TAPER, HEADROOM
+        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET, TAPER, HEADROOM, KW_CAP
     }
 
     /** Screen colour of a decision: 0 waiting or idle, 1 regulating, 2 the target is not reached or needs the owner. */
@@ -214,6 +214,13 @@ final class ConstantPower {
         int want;
         int top = Double.isFinite(in.amps)
                 ? Math.max(in.min, (int) Math.ceil(in.amps) + (in.taper ? TAPER_HEAD_A : HEADROOM_A)) : Integer.MAX_VALUE;
+        // Hard ceiling (owner 18.12): the target is the most the car may take, whatever it asks for (climate, letting go of
+        // its limit). The station never gives more than its setpoint, so the setpoint never stands above the current that
+        // gives the target now. Raised at most to floor(need); pulled down only once it is more than 0.5 A above need,
+        // so a voltage wandering by a volt does not toggle it.
+        int kwCap = Math.max(in.min, (int) Math.floor(need));
+        int kwDown = Math.max(in.min, (int) Math.floor(need + 0.5));
+        top = Math.min(top, kwDown);
         if (in.set > top) {
             // Too much headroom over the car's current: a sudden demand (climate, the car letting go) would take it all.
             futile = 0;
@@ -227,6 +234,8 @@ final class ConstantPower {
                 return quiet(Reason.LOW_GRID, head + " · сеть " + Math.round(low) + " В ниже " + Math.round(in.sagV) + " В — не повышаю", WARN);
             if (in.taper)
                 return quiet(Reason.TAPER, head + " · машина почти заряжена: берёт " + one(in.amps) + " А, не повышаю", NORMAL);
+            if (in.set + STEP_A > kwCap)
+                return quiet(Reason.KW_CAP, head + " · потолок " + in.set + " А: машина берёт " + one(in.amps) + " А, больше цели не дам", NORMAL);
             if (in.set + STEP_A > top)
                 return quiet(Reason.HEADROOM, head + " · машина берёт " + one(in.amps) + " А, установка " + in.set + " А — запас " + HEADROOM_A + " А, не повышаю", WARN);
             if (futile >= FUTILE_MAX) {

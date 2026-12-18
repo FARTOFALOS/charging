@@ -123,7 +123,7 @@ public class ConstantPowerTest {
         sag.u0 = 222;
         sag.run(10 * 60000);
         check(sag.in.set == 18, "voltage 198 → 222 V: 20 A comes down to 18 A (got " + sag.in.set + ")");
-        check(sag.commandsSince(mark) == 1 && sag.in.set == 18, "down in one step by the whole excess (2 A)");
+        check(sag.commandsSince(mark) <= 2 && sag.in.set == 18, "down in at most two steps as the voltage median rises");
         check(sag.minInterval(mark) >= 60000, "fine steps down at most once a minute");
 
         // --- a far target: one step per minute (owner 18.12), never above the station
@@ -167,7 +167,7 @@ public class ConstantPowerTest {
         Sim under = new Sim(3);
         under.u0 = 210; under.noise = 1; under.in.set = 20; under.in.amps = 20; under.in.targetKw = 19.5 * 210 / 1000;
         under.run(30 * 60000);
-        check(under.cmds.isEmpty(), "need 0.5 A below: no command");
+        check(under.cmds.size() == 1 && under.in.set == 19, "need 19.5 A with 20 A set: the kW ceiling brings it to 19 A once, then holds (got " + under.cmds.size() + ")");
         Sim over = new Sim(3);
         over.u0 = 210; over.noise = 1; over.in.set = 20; over.in.amps = 20; over.in.targetKw = 21.3 * 210 / 1000;
         over.run(30 * 60000);
@@ -324,14 +324,13 @@ public class ConstantPowerTest {
         Sim gp = warm(203, 25, 4.2);
         gp.gap = 7.7; gp.in.amps = 17.3;
         gp.run(15 * 60000);
-        check(gp.in.set == 28 && gp.cmds.size() == 3 && gp.singleSteps(),
-                "gap 7.7 A, 25 A set, car 17.3 A, 4.2 kW at 203 V: raised 25 → 28 A in three single steps (got " + gp.in.set + ")");
-        check(gp.last.reason == ConstantPower.Reason.ON_TARGET && "Цель 4,2 кВт · держу 20,3 А при установке 28 А".equals(gp.last.text),
-                "then holds: «держу 20,3 А при установке 28 А» (got «" + gp.last.text + "»)");
-        check(gp.minInterval(0) >= 60000, "raises at least a minute apart");
+        // Hard kW ceiling (owner 18.12): the setpoint never stands above the current that gives the target, so a gap is not pierced.
+        check(gp.in.set == 21 && gp.maxSet() <= 25 && gp.last.reason == ConstantPower.Reason.KW_CAP,
+                "gap 7.7 A, 25 A set, 4.2 kW at 203 V (need 20.7 A): setpoint brought to the ceiling 21 A and kept (got " + gp.in.set + ", «" + gp.last.text + "»)");
+        check(gp.last.text.contains("больше цели не дам"), "says it gives no more than the target");
         gp.u0 = 225;   // the grid recovers: the car would take more than the target
         gp.run(15 * 60000);
-        check(gp.in.set == 26, "grid 225 V (need 18.7 A, car 20.3 A): drops by the excess to 26 A, then inside the dead band (got " + gp.in.set + ")");
+        check(gp.in.set <= 19, "grid 225 V (need 18.7 A): setpoint at most 19 A (got " + gp.in.set + ")");
         Sim startup = warm(203, 25, 4.2);
         startup.in.amps = 3;   // the car is still ramping up after a start: an early reading never exceeds a step per minute
         startup.gap = 7.7;
@@ -373,21 +372,24 @@ public class ConstantPowerTest {
         Sim car = warm(200, 16, 4.6);
         car.follow = false; car.in.amps = 14;
         car.run(16 * 60000);
-        check(car.cmds.size() == 8 && car.in.set == 24 && car.last.reason == ConstantPower.Reason.HEADROOM
-                && car.last.text.endsWith("запас 10 А, не повышаю") && car.last.level == ConstantPower.WARN,
-                "car stays at 14 A: raised to 24 A (car + 10 A) and no further (got " + car.cmds.size() + ", «" + car.last.text + "»)");
+        check(car.cmds.size() == 7 && car.in.set == 23 && car.last.reason == ConstantPower.Reason.KW_CAP,
+                "car stays at 14 A, 4.6 kW at 200 V: raised to the kW ceiling 23 A and no further (got " + car.cmds.size() + ", «" + car.last.text + "»)");
         car.run(20 * 60000);
-        check(car.cmds.size() == 8, "and stays there");
+        check(car.cmds.size() == 7, "and stays there");
+        Sim room = warm(200, 16, 9.0);
+        room.follow = false; room.in.amps = 14;
+        room.run(16 * 60000);
+        check(room.in.set == 24 && room.last.reason == ConstantPower.Reason.HEADROOM, "a far target: still no more than the car + 10 A (set " + room.in.set + ")");
         Sim climate = warm(213, 32, 4.2);
         climate.follow = false; climate.in.amps = 16;
         climate.run(61000);
-        check(climate.in.set == 26 && climate.cmds.size() == 1, "32 A set over a 16 A car: brought down to 26 A (car + 10 A) (set " + climate.in.set + ")");
+        check(climate.in.set == 20 && climate.cmds.size() == 1, "32 A set, 4.2 kW at 213 V: brought down to the kW ceiling 20 A at once (set " + climate.in.set + ")");
         Sim wakes = warm(200, 16, 4.6);
         wakes.follow = false; wakes.in.amps = 14;
         wakes.run(16 * 60000);
         wakes.follow = true; wakes.in.amps = 23;
         wakes.run(20 * 60000);
-        check(wakes.cmds.size() == 8 && wakes.in.set == 24 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
+        check(wakes.cmds.size() == 7 && wakes.in.set == 23 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
                 "the car takes 23 A again (need 23 A): regulation holds (set " + wakes.in.set + ", " + wakes.cmds.size() + " commands)");
 
         // --- a refused command: waits 5 minutes before trying again
