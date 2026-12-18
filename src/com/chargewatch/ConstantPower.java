@@ -58,7 +58,7 @@ final class ConstantPower {
     enum Reason {
         OFF, NO_TARGET, PAUSED, NO_LIMIT, REMOTE, OBSERVE_ONLY, NO_CONTROL, NO_RANGE, LIMIT_BELOW_MIN, STALE, IDLE,
         LIMIT_STOP, FAULT, OUT_OF_RANGE, ABOVE_LIMIT, SAG, BUSY, SCHEDULE, RETRY, FILTERING,
-        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET
+        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET, TAPER
     }
 
     /** Screen colour of a decision: 0 waiting or idle, 1 regulating, 2 the target is not reached or needs the owner. */
@@ -78,6 +78,7 @@ final class ConstantPower {
         boolean charging;                // state "charing" and the current at or above the alarm threshold
         double amps = Double.NaN;        // current the car takes, A
         double readVolts = Double.NaN;   // the newest voltage reading, V (for the idle preset)
+        boolean taper;                   // the car is nearly full and lowers its current slowly (Taper)
         boolean limitReached;            // energy or percent limit: a stop is due
         boolean fault;                   // station fault bits or the error state
         boolean sag;                     // «Защита от просадки» is acting or about to
@@ -213,6 +214,8 @@ final class ConstantPower {
             double low = Math.min(volts, samples.get(samples.size() - 1).v);
             if (Double.isFinite(in.sagV) && low < in.sagV)
                 return quiet(Reason.LOW_GRID, head + " · сеть " + Math.round(low) + " В ниже " + Math.round(in.sagV) + " В — не повышаю", WARN);
+            if (in.taper)
+                return quiet(Reason.TAPER, head + " · машина почти заряжена: берёт " + one(in.amps) + " А, не повышаю", NORMAL);
             if (futile >= FUTILE_MAX) {
                 if (now < probeAt)
                     return quiet(Reason.CAR_LIMITED, head + " · машина берёт " + one(in.amps) + " А при установке " + in.set + " А", WARN);

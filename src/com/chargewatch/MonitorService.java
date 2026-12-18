@@ -424,6 +424,7 @@ public class MonitorService extends Service implements Runnable {
     private boolean limitDone;
     // «Постоянная мощность»: the regulator, its command in flight, and whether a limit stop is due.
     private final ConstantPower constantPower = new ConstantPower();
+    private final Taper taper = new Taper();
     /** Car-side limit log (owner 18.12): voltage before the charge, the last current, to see at which sag the car cuts to ~14 A. */
     private double carIdleVolts = Double.NaN, carLastAmps = Double.NaN;
     private int carLastSet = -1;
@@ -1505,6 +1506,10 @@ public class MonitorService extends Service implements Runnable {
             }
             in.amps = t.number(dpCur, Prefs.num(this, Prefs.CURRENT_SCALE), wall);
             in.readVolts = t.number(dpV, 10, wall);
+            if (taper.feed(tick, in.amps, in.set, in.fresh && "charing".equals(String.valueOf(t.values.get(dpState)))
+                    && in.amps >= Prefs.num(this, Prefs.THRESHOLD)))
+                info("Машина почти заряжена: ток плавно снижается, сейчас " + ConstantPower.one(in.amps) + " А", "Battery almost full");
+            in.taper = taper.on();
             in.charging = "charing".equals(String.valueOf(t.values.get(dpState))) && in.amps >= Prefs.num(this, Prefs.THRESHOLD);
             in.limitReached = stopDue;
             in.fault = faultBits != 0 || errorActive;

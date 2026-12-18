@@ -339,12 +339,34 @@ public class ConstantPowerTest {
         check(startup.cmds.size() <= 1, "a reading far below the need still moves one step per minute");
 
         // --- the grid recovers and the car takes everything it is given (owner 18.12): comes down, 2 A while far, then 1 A
-        Sim full = warm(203, 28, 4.2);
-        full.gap = 7.7; full.in.amps = 20.3;
-        full.gap = 0; full.in.amps = 28;   // the car lets go of its limit: the real current jumps to the setpoint
-        full.run(10 * 60000);
-        check(full.in.set == 21 && full.cmds.size() == 1 && full.cmds.get(0)[2] == 21,
-                "car jumps 20 → 28 A, need 20.7 A: one command, 28 → 21 A at once (got " + full.in.set + ", " + full.cmds.size() + " commands)");
+        Sim jumpFull = warm(203, 28, 4.2);
+        jumpFull.gap = 7.7; jumpFull.in.amps = 20.3;
+        jumpFull.gap = 0; jumpFull.in.amps = 28;   // the car lets go of its limit: the real current jumps to the setpoint
+        jumpFull.run(10 * 60000);
+        check(jumpFull.in.set == 21 && jumpFull.cmds.size() == 1 && jumpFull.cmds.get(0)[2] == 21,
+                "car jumps 20 → 28 A, need 20.7 A: one command, 28 → 21 A at once (got " + jumpFull.in.set + ", " + jumpFull.cmds.size() + " commands)");
+
+        // --- end of charge (Taper): a slow fall is recognised, a sharp cut to 14 A is not
+        Taper tp = new Taper();
+        boolean seen = false; long at = -1;
+        for (int s = 0; s <= 20 * 60; s += 5) {
+            double a = 20 - 0.3 * s / 60.0;   // 0.3 A a minute
+            if (tp.feed(s * 1000L, a, 25, true)) { seen = true; at = s; }
+        }
+        check(seen && at >= 360 && at <= 600, "taper 0.3 A/min under 25 A set: recognised after 6-10 min (at " + at + " s)");
+        Taper cut = new Taper();
+        boolean cutSeen = false;
+        for (int s = 0; s <= 20 * 60; s += 5) if (cut.feed(s * 1000L, s < 120 ? 20 : 14, 22, true)) cutSeen = true;
+        check(!cutSeen, "a sharp cut 20 → 14 A that then holds: not an end of charge");
+        Taper own = new Taper();
+        boolean ownSeen = false; int set = 28;
+        for (int s = 0; s <= 20 * 60; s += 5) { if (s % 60 == 0 && set > 20) set--; if (own.feed(s * 1000L, set - 0.5, set, true)) ownSeen = true; }
+        check(!ownSeen, "the current falls because we lower the setpoint: not an end of charge");
+        Sim full = warm(200, 22, 4.4);
+        full.follow = false; full.in.amps = 15; full.in.taper = true;
+        full.run(5 * 60000);
+        check(full.cmds.isEmpty() && full.last.reason == ConstantPower.Reason.TAPER
+                && full.last.text.contains("машина почти заряжена"), "taper: no raises, «машина почти заряжена»");
 
         // --- a car that limits itself (end of charge, its own limit): fourteen raises that add nothing, then it stops raising
         Sim car = warm(200, 16, 4.6);
