@@ -120,12 +120,12 @@ public class ConstantPowerTest {
         check(sag.commandsSince(mark) == 2 && sag.singleSteps(), "down in two single steps");
         check(sag.minInterval(mark) >= 60000, "fine steps down at most once a minute");
 
-        // --- a far target: one step per 15 s, never above the station
+        // --- a far target: one step per minute (owner 18.12), never above the station
         Sim max = new Sim();
         max.u0 = 200; max.in.targetKw = 8.0;
-        max.run(15 * 60000);
+        max.run(20 * 60000);
         check(max.in.set == 32 && max.maxSet() == 32, "8 kW at 200 V: ramps to the station's 32 A and no further");
-        check(max.singleSteps() && max.minInterval(0) >= 15000, "ramp: 1 A per command, at least 15 s apart");
+        check(max.singleSteps() && max.minInterval(0) >= 60000, "ramp: 1 A per command, at least a minute apart");
         check(max.cmds.size() == 14, "18 → 32 A takes 14 commands (got " + max.cmds.size() + ")");
         check(max.last.reason == ConstantPower.Reason.AT_MAX && "Цель 8,0 кВт · упор 32 А".equals(max.last.text)
                 && max.last.level == ConstantPower.WARN, "at the ceiling: «Цель 8,0 кВт · упор 32 А», highlighted");
@@ -240,7 +240,7 @@ public class ConstantPowerTest {
         Sim outside = warm(198, 20, 4.0);
         outside.in.set = 10;   // the sag protection or the Tuya app changed it
         check(once(outside) == ConstantPower.Reason.WAIT, "a setpoint changed by someone else restarts the step interval");
-        outside.run(15000);
+        outside.run(60000);
         check(outside.cmds.size() == 1 && outside.cmds.get(0)[2] == 11, "then climbs back 1 A at a time");
 
         // --- switched off, no line limit, other holds
@@ -342,9 +342,9 @@ public class ConstantPowerTest {
             sent += f.cmds.size();
             if (!f.singleSteps()) bad++;
             for (long[] c : f.cmds) if (c[2] < 8 || c[2] > cap || !startInside) bad++;
-            if (f.minInterval(0) < 15000) bad++;
+            if (f.minInterval(0) < 60000) bad++;
         }
-        check(bad == 0, "300 random runs: every command is ±1 A, within [8 A, line limit], 15 s or more apart (bad " + bad + ")");
+        check(bad == 0, "300 random runs: every command is ±1 A, within [8 A, line limit], a minute or more apart (bad " + bad + ")");
         check(sent > 300, "random runs did regulate (" + sent + " commands)");
 
         System.out.println(failures == 0 ? "ConstantPowerTest: all " + checks + " checks passed"

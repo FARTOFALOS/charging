@@ -1699,8 +1699,7 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) { }
         });
         String state = paused ? "Сейчас на паузе: ток задан вручную.\n\n" : "";
-        layout.addView(tv(state + "Ток меняется сам по 1 А, от " + min + " до " + cap + " А: при большом расхождении раз в 15 с, "
-                + "рядом с целью не чаще раза в минуту. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
+        layout.addView(tv(state + "Ток меняется сам по 1 А, от " + min + " до " + cap + " А, не чаще раза в минуту. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
                 + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока ставит режим на паузу.",
                 12, MUTED, false), lp(-1, -2, 0, 10, 0, 0));
         show.run();
@@ -3014,12 +3013,6 @@ public class MainActivity extends Activity {
             }
         });
         c5.addView(tg, lp(-1, dp(46), 0, 10, 0, 0));
-
-        LinearLayout c5b = card(box);
-        flagSwitch(c5b, "Показания для Claude", Feed.ON);
-        c5b.addView(tv("Ток, статус станции и тревоги уходят в открытый канал ntfy.sh (при изменениях, но не чаще раза в 2 минуты, "
-                + "и раз в 15 минут без изменений), оттуда их читает Claude. ID станции, ключи и адрес не отправляются.", 12, MUTED, false));
-        c5b.addView(tv("Канал: " + FeedLogic.TOPIC, 12, MUTED, false));
 
         LinearLayout c6 = card(box);
         c6.addView(tv("Номера данных (DP)", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));

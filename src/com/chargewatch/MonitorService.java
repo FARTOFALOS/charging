@@ -369,7 +369,6 @@ public class MonitorService extends Service implements Runnable {
 
     private Thread worker;
     private volatile boolean active;
-    private final FeedLogic feed = new FeedLogic();
     private volatile TuyaClient activeClient;
     private volatile boolean manualCurrentChanged;
     private final Map<String, Long> observedAt = new TreeMap<>();
@@ -488,7 +487,6 @@ public class MonitorService extends Service implements Runnable {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chargewatch:monitor");
             wakeLock.acquire();
             Log.i(TAG, "START monitoring");
-            feedEvent("info", observationOnly ? "Мониторинг запущен (только наблюдение)" : "Мониторинг запущен", null);
             worker = new Thread(this, "charge-monitor");
             worker.start();
         }
@@ -498,7 +496,6 @@ public class MonitorService extends Service implements Runnable {
     @Override
     public void onDestroy() {
         Log.i(TAG, "STOP monitoring");
-        if (owner == this) feedEvent("info", "Мониторинг остановлен", null);
         active = false;
         connected = false;
         TuyaClient socket = activeClient; if (socket != null) socket.close();
@@ -967,7 +964,6 @@ public class MonitorService extends Service implements Runnable {
     private void notice(String title, String text) {
         if (journalOnly("info", title, text, "{}")) return;
         Log.i(TAG, "NOTICE " + title + " | " + text);
-        feedEvent("notice", title, text);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "info", title, text, "{}");
         Notification n = new Notification.Builder(this, CH_STATUS)
@@ -1541,7 +1537,6 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void scheduleTick(long now) {
-        if (alive()) feedStatus(now, false);
         if (alive()) constantPowerTick();
         if (!alive() || observationOnly) return;
         long minute = now / 60000;
@@ -1726,7 +1721,6 @@ public class MonitorService extends Service implements Runnable {
         Log.i(TAG, "STATUS " + s);
         lastStatus = s;
         getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification(s));
-        feedStatus(System.currentTimeMillis(), false);
     }
 
     /** Journal-only entry (commands and their results): no notification, no sound. */
@@ -1744,7 +1738,6 @@ public class MonitorService extends Service implements Runnable {
     private void alert(String title, String text, String phrase, JSONObject evidence) {
         if (journalOnly("alert", title, text, evidence.toString())) return;
         Log.w(TAG, "ALERT " + title + " | " + text);
-        feedEvent("alert", title, text);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "alert", title, text, evidence.toString());
         Intent silence = new Intent(this, MonitorService.class).setAction(ACTION_SILENCE);
@@ -1770,7 +1763,6 @@ public class MonitorService extends Service implements Runnable {
     private void info(String title, String phrase) {
         if (journalOnly("info", title, "", new JSONObject(dps).toString())) return;
         Log.i(TAG, "EVENT " + title);
-        feedEvent("info", title, null);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "info", title, "", new JSONObject(dps).toString());
         Notification n = new Notification.Builder(this, CH_STATUS)
@@ -1784,55 +1776,6 @@ public class MonitorService extends Service implements Runnable {
             if (!Prefs.melodyMode(this)) Sound.speak(this, phrase);
             Telegram.send(this, title);
         }
-    }
-
-    // ------------------------------------------------------------------ «Показания для Claude» (FeedLogic, Feed)
-
-    private int buildNumber() {
-        try {
-            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            return (int) (Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode);
-        } catch (Exception e) { return 0; }
-    }
-
-    private JSONObject feedMessage(String kind, long now, String title, String text) {
-        TelemetrySnapshot t = remote && cloudView.receivedAt > telemetry.receivedAt ? cloudView : telemetry;
-        String src = FeedLogic.source(connected, remote);
-        double amps = t.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), now);
-        double volts = t.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
-        String state = stationState == null || "null".equals(stationState) ? "" : stationState;
-        JSONObject m = FeedLogic.message(kind, now, buildNumber(), src, state, remote ? cloudOnline : (connected ? Boolean.TRUE : null),
-                amps, volts, t.number("109", 10, now), t.number("112", 10, now), t.number("110", 10, now),
-                lastStatus, title, text);
-        try {
-            if (t.receivedAt > 0) m.put("readAt", t.receivedAt);
-            if (remote && cloudPolledAt > 0) m.put("cloudPolledAt", cloudPolledAt);
-            if (sT0 != 0 && liveEnergyKnown) m.put("sessionKWh", Math.round(liveKwhTotal * 100) / 100.0);
-        } catch (org.json.JSONException ignored) { }
-        return m;
-    }
-
-    /** Status post on a coarse change (at most every 2 min) or every 15 min as a heartbeat. */
-    private void feedStatus(long now, boolean force) {
-        try {
-            if (!Feed.on(this)) return;
-            TelemetrySnapshot t = remote && cloudView.receivedAt > telemetry.receivedAt ? cloudView : telemetry;
-            double amps = t.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), now);
-            String key = FeedLogic.key(FeedLogic.source(connected, remote), stationState, amps, remote ? cloudOnline : null);
-            if (!force && !feed.statusDue(now, key)) return;
-            feed.markStatus(now, key);
-            Feed.post(feedMessage("status", now, null, null));
-        } catch (Exception e) { Log.w(TAG, "FEED status: " + e.getClass().getSimpleName()); }
-    }
-
-    private void feedEvent(String kind, String title, String text) {
-        try {
-            if (!Feed.on(this)) return;
-            long now = System.currentTimeMillis();
-            if (!feed.eventAllowed(now)) return;
-            feed.markEvent(now);
-            Feed.post(feedMessage(kind, now, title, text));
-        } catch (Exception e) { Log.w(TAG, "FEED event: " + e.getClass().getSimpleName()); }
     }
 
     // ------------------------------------------------------------------ utils

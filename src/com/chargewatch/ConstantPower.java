@@ -16,8 +16,8 @@ import java.util.Locale;
  * - One amp per command (the owner's ramp: Feyree tripped an error when the current dropped 16 → 8 A at once),
  *   within [station minimum, min(station maximum, saved line limit)]. No line limit: no command at all.
  * - Dead band ±0.65 A around the setpoint (half a step plus 0.15 A), so a voltage on the edge does not toggle it.
- * - One step per 15 s while ≥ 2 A away from the need (the station ramps about 1 A per 8 s), otherwise one per 60 s,
- *   so a fine step sees only readings taken under the present setpoint.
+ * - At most one step per minute (the owner's word 18.12: «подстраивать не часто, раз в минуту»), so every step is
+ *   decided only on readings taken under the present setpoint. A 4 A change takes 4 minutes; that is the owner's choice.
  * - No raise while the car takes ≥ 2 A less than set (more would not add power) or the voltage (the median, and the
  *   newest reading) is below the sag threshold; yields to «Защита от просадки»; holds without fresh data, when not
  *   charging, after a manual current (paused until resumed), after a manual stop, at a limit stop, on a station fault,
@@ -30,11 +30,11 @@ final class ConstantPower {
     /** No voltage reading for this long breaks the window: older readings are dropped (MonitorService.OFFLINE_MS). */
     static final long GAP_MS = 20000;
     /**
-     * Near the need, at most one step per minute; at least 2 A away, one step per 15 s. HOLD_MS equals WINDOW_MS, so
-     * a fine step is decided only on readings taken under the present setpoint.
+     * At most one step per minute, near or far (owner 18.12). HOLD_MS equals WINDOW_MS, so a step is decided only on
+     * readings taken under the present setpoint. RAMP_MS was 15 s for far steps; the owner chose once a minute.
      */
     static final long HOLD_MS = WINDOW_MS;
-    static final long RAMP_MS = 15000;
+    static final long RAMP_MS = 60000;
     static final double FAR_A = 2.0;
     /** A step only when the exact need is this far from the setpoint: half a step plus 0.15 A of hysteresis. */
     static final double DEADBAND_A = 0.65;
