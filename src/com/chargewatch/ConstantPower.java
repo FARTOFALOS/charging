@@ -44,7 +44,7 @@ final class ConstantPower {
     static final long RAMP_MS = 60000;
     static final double FAR_A = 2.0;
     /** A step only when the exact need is this far from the current: the range is 2 A wide (owner 18.12). */
-    static final double DEADBAND_A = 1.0;
+    static final double DEADBAND_A = 0.6;
     /** A raise that adds less than this to the real current is futile; FUTILE_MAX of them in a row: the car limits itself. */
     static final double RAISE_GAIN_A = 0.3;
     static final int FUTILE_MAX = 14;
@@ -218,8 +218,8 @@ final class ConstantPower {
         // its limit). The station never gives more than its setpoint, so the setpoint never stands above the current that
         // gives the target now. Raised at most to floor(need); pulled down only once it is more than 0.5 A above need,
         // so a voltage wandering by a volt does not toggle it.
-        int kwCap = Math.max(in.min, (int) Math.floor(need));
-        int kwDown = Math.max(in.min, (int) Math.floor(need + 0.5));
+        int kwCap = Math.max(in.min, (int) Math.round(need));
+        int kwDown = Math.max(in.min, (int) Math.floor(need + 1.0));
         top = Math.min(top, kwDown);
         if (in.set > top) {
             // Too much headroom over the car's current: a sudden demand (climate, the car letting go) would take it all.

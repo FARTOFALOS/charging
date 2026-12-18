@@ -167,7 +167,7 @@ public class ConstantPowerTest {
         Sim under = new Sim(3);
         under.u0 = 210; under.noise = 1; under.in.set = 20; under.in.amps = 20; under.in.targetKw = 19.5 * 210 / 1000;
         under.run(30 * 60000);
-        check(under.cmds.size() == 1 && under.in.set == 19, "need 19.5 A with 20 A set: the kW ceiling brings it to 19 A once, then holds (got " + under.cmds.size() + ")");
+        check(under.cmds.isEmpty() && under.in.set == 20, "need 19.5 A with 20 A set: inside the band, holds (got " + under.cmds.size() + ")");
         Sim over = new Sim(3);
         over.u0 = 210; over.noise = 1; over.in.set = 20; over.in.amps = 20; over.in.targetKw = 21.3 * 210 / 1000;
         over.run(30 * 60000);
@@ -312,7 +312,7 @@ public class ConstantPowerTest {
         // --- below the sag threshold the mode still raises (owner 19.12): 4.0 kW at 193 V needs 20.7 A, ceiling 20 A
         Sim low = warm(193, 18, 4.0);
         low.run(5 * 60000);
-        check(low.in.set == 20, "193 V: raises 18 → 20 A (got " + low.in.set + ")");
+        check(low.in.set == 21, "193 V: raises 18 → 21 A, the nearest to 20.7 A (got " + low.in.set + ")");
         Sim lowDown = warm(193, 18, 3.0);
         check(once(lowDown) == ConstantPower.Reason.STEP && lowDown.cmds.get(0)[2] == 16, "193 V and a lower target (need 15.5 A, 18 set): drops at once by the excess, to 16 A");
 

@@ -1434,9 +1434,10 @@ public class MonitorService extends Service implements Runnable {
             return;
         }
 
-        if (!Prefs.flag(this, Prefs.AUTO_SAG) || !Double.isFinite(volts) || volts <= 50 || faultBits != 0 || errorActive) {
+        // While «Постоянная мощность» is on the sag protection stands aside completely (owner 19.12: it must not fight the mode).
+        if (!Prefs.flag(this, Prefs.AUTO_SAG) || Prefs.flag(this, Prefs.CP_ON) || !Double.isFinite(volts) || volts <= 50 || faultBits != 0 || errorActive) {
             sagSince = okSince = 0;
-            if (!Prefs.flag(this, Prefs.AUTO_SAG)) sagActive = false;
+            if (!Prefs.flag(this, Prefs.AUTO_SAG) || Prefs.flag(this, Prefs.CP_ON)) sagActive = false;
             return;
         }
         double low = Prefs.num(this, Prefs.SAG_V);
@@ -1515,7 +1516,7 @@ public class MonitorService extends Service implements Runnable {
             in.fault = faultBits != 0 || errorActive;
             // Counting or dropping (sagSince), holding or restoring (sagActive). Not sagCommandId: a queued sag command that a
             // manual start or stop removed never gets a result, and its id would hold this mode for good.
-            in.sag = Prefs.flag(this, Prefs.AUTO_SAG) && (sagActive || sagSince != 0);
+            in.sag = false;   // the sag protection is off while this mode is on (owner 19.12)
             in.sagV = Prefs.num(this, Prefs.SAG_V);
             in.busy = hasPendingOperation() || tick < manualPriorityUntil;
             in.schedule = scheduleNear(wall);
