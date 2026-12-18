@@ -50,6 +50,11 @@ final class ConstantPower {
     static final int FUTILE_MAX = 14;
     /** After that, no raise for this long, then one probe. */
     static final long PROBE_MS = 10 * 60000L;
+    /**
+     * The setpoint never stands more than this above what the car takes (owner 18.12: the car once took 22 A at once when
+     * the climate came on with 32 A set). Its sag gap is 6-8 A; 10 A covers it. At the end of charge only 2 A.
+     */
+    static final int HEADROOM_A = 10, TAPER_HEAD_A = 2;
     /** After a command the station refused or did not confirm. */
     static final long RETRY_MS = 5 * 60000L;
     static final int STEP_A = 1;
@@ -58,7 +63,7 @@ final class ConstantPower {
     enum Reason {
         OFF, NO_TARGET, PAUSED, NO_LIMIT, REMOTE, OBSERVE_ONLY, NO_CONTROL, NO_RANGE, LIMIT_BELOW_MIN, STALE, IDLE,
         LIMIT_STOP, FAULT, OUT_OF_RANGE, ABOVE_LIMIT, SAG, BUSY, SCHEDULE, RETRY, FILTERING,
-        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET, TAPER
+        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET, TAPER, HEADROOM
     }
 
     /** Screen colour of a decision: 0 waiting or idle, 1 regulating, 2 the target is not reached or needs the owner. */
@@ -207,7 +212,13 @@ final class ConstantPower {
         double ref = Double.isFinite(in.amps) ? in.amps : in.set;
         boolean far = Math.abs(need - ref) >= FAR_A;
         int want;
-        if (need >= ref + DEADBAND_A) {
+        int top = Double.isFinite(in.amps)
+                ? Math.max(in.min, (int) Math.ceil(in.amps) + (in.taper ? TAPER_HEAD_A : HEADROOM_A)) : Integer.MAX_VALUE;
+        if (in.set > top) {
+            // Too much headroom over the car's current: a sudden demand (climate, the car letting go) would take it all.
+            futile = 0;
+            want = top;
+        } else if (need >= ref + DEADBAND_A) {
             if (in.set >= cap)
                 return quiet(Reason.AT_MAX, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : ""), WARN);
             // The median lags while ramping: the newest reading (taken under the present setpoint) must be above too.
@@ -216,6 +227,8 @@ final class ConstantPower {
                 return quiet(Reason.LOW_GRID, head + " · сеть " + Math.round(low) + " В ниже " + Math.round(in.sagV) + " В — не повышаю", WARN);
             if (in.taper)
                 return quiet(Reason.TAPER, head + " · машина почти заряжена: берёт " + one(in.amps) + " А, не повышаю", NORMAL);
+            if (in.set + STEP_A > top)
+                return quiet(Reason.HEADROOM, head + " · машина берёт " + one(in.amps) + " А, установка " + in.set + " А — запас " + HEADROOM_A + " А, не повышаю", WARN);
             if (futile >= FUTILE_MAX) {
                 if (now < probeAt)
                     return quiet(Reason.CAR_LIMITED, head + " · машина берёт " + one(in.amps) + " А при установке " + in.set + " А", WARN);

@@ -365,27 +365,30 @@ public class ConstantPowerTest {
         Sim full = warm(200, 22, 4.4);
         full.follow = false; full.in.amps = 15; full.in.taper = true;
         full.run(5 * 60000);
-        check(full.cmds.isEmpty() && full.last.reason == ConstantPower.Reason.TAPER
-                && full.last.text.contains("машина почти заряжена"), "taper: no raises, «машина почти заряжена»");
+        check(full.cmds.size() == 1 && full.in.set == 17 && full.last.reason == ConstantPower.Reason.TAPER
+                && full.last.text.contains("машина почти заряжена"),
+                "taper, car 15 A at 22 A set: setpoint down to 17 A (car + 2 A), no raises, «машина почти заряжена» (set " + full.in.set + ")");
 
-        // --- a car that limits itself (end of charge, its own limit): fourteen raises that add nothing, then it stops raising
+        // --- a car that stays at 14 A: raised by 1 A a minute up to its current + 10 A, no further (owner 18.12)
         Sim car = warm(200, 16, 4.6);
         car.follow = false; car.in.amps = 14;
         car.run(16 * 60000);
-        check(car.cmds.size() == 14 && car.in.set == 30 && car.last.reason == ConstantPower.Reason.CAR_LIMITED
-                && car.last.text.endsWith("машина берёт 14,0 А при установке 30 А") && car.last.level == ConstantPower.WARN,
-                "car stays at 14 A: fourteen futile raises, then «машина берёт 14,0 А при установке 30 А» (got " + car.cmds.size() + ", «" + car.last.text + "»)");
-        car.run(5 * 60000);
-        check(car.cmds.size() == 14, "and it does not raise within 10 minutes");
-        car.run(10 * 60000);
-        check(car.cmds.size() == 15, "then one more probe (got " + car.cmds.size() + ")");
+        check(car.cmds.size() == 8 && car.in.set == 24 && car.last.reason == ConstantPower.Reason.HEADROOM
+                && car.last.text.endsWith("запас 10 А, не повышаю") && car.last.level == ConstantPower.WARN,
+                "car stays at 14 A: raised to 24 A (car + 10 A) and no further (got " + car.cmds.size() + ", «" + car.last.text + "»)");
+        car.run(20 * 60000);
+        check(car.cmds.size() == 8, "and stays there");
+        Sim climate = warm(213, 32, 4.2);
+        climate.follow = false; climate.in.amps = 16;
+        climate.run(61000);
+        check(climate.in.set == 26 && climate.cmds.size() == 1, "32 A set over a 16 A car: brought down to 26 A (car + 10 A) (set " + climate.in.set + ")");
         Sim wakes = warm(200, 16, 4.6);
         wakes.follow = false; wakes.in.amps = 14;
-        wakes.run(20 * 60000);
+        wakes.run(16 * 60000);
         wakes.follow = true; wakes.in.amps = 23;
         wakes.run(20 * 60000);
-        check(wakes.cmds.size() == 14 && wakes.in.set == 30 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
-                "the car takes 23 A again (need 23 A): the warning goes, regulation holds (set " + wakes.in.set + ", " + wakes.cmds.size() + " commands)");
+        check(wakes.cmds.size() == 8 && wakes.in.set == 24 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
+                "the car takes 23 A again (need 23 A): regulation holds (set " + wakes.in.set + ", " + wakes.cmds.size() + " commands)");
 
         // --- a refused command: waits 5 minutes before trying again
         Sim refused = warm(198, 18, 4.0);
