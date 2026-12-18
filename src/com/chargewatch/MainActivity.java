@@ -1619,7 +1619,7 @@ public class MainActivity extends Activity {
     /** Appended to the confirmation of a current set by hand. */
     private String constantPowerPauseNote() {
         return Prefs.flag(this, Prefs.CP_ON) && !Prefs.flag(this, Prefs.CP_PAUSED)
-                ? "\n\nПостоянная мощность встанет на паузу; продолжить — удержанием цифры кВт на Пульте." : "";
+                ? "\n\nПостоянная мощность продолжит держать цель и при необходимости поправит установку." : "";
     }
 
     /**
@@ -1700,7 +1700,7 @@ public class MainActivity extends Activity {
         });
         String state = paused ? "Сейчас на паузе: ток задан вручную.\n\n" : "";
         layout.addView(tv(state + "Ток меняется сам, от " + min + " до " + cap + " А, не чаще раза в минуту: вверх по 1 А (машина берёт меньше установки, зазор нормален), вниз сразу на весь избыток. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
-                + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока ставит режим на паузу.",
+                + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока даёт машине запас, режим продолжает держать цель.",
                 12, MUTED, false), lp(-1, -2, 0, 10, 0, 0));
         show.run();
         ScrollView scroll = new ScrollView(this);

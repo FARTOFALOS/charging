@@ -193,11 +193,14 @@ public class MonitorService extends Service implements Runnable {
         return dp.equals("114") || dp.equals("115") || dp.equals("116") || dp.equals("117") || dp.equals("126");
     }
 
-    /** A current set by hand pauses «Постоянная мощность» until the owner resumes it (hold the kW figure on the Pult). */
+    /**
+     * A current set by hand no longer pauses «Постоянная мощность» (owner 18.12: one system, the owner may give the car more
+     * headroom and the mode still holds the kW). The manual command keeps its priority window (manualPriorityUntil); after it
+     * the regulator corrects the setpoint if the car's current leaves the dead band. Kept as a hook for the History note.
+     */
     private static void pauseConstantPower(Context c) {
         if (!Prefs.flag(c, Prefs.CP_ON) || Prefs.flag(c, Prefs.CP_PAUSED)) return;
-        Prefs.get(c).edit().putString(Prefs.CP_PAUSED, "1").apply();
-        History.event(System.currentTimeMillis(), "info", "Постоянная мощность на паузе: ток задан вручную", "", "{}");
+        History.event(System.currentTimeMillis(), "info", "Ток задан вручную; Постоянная мощность продолжает держать цель", "", "{}");
     }
 
     // ------------------------------------------------------------------ manual commands through Tuya Cloud (away from home)
