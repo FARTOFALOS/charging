@@ -1699,7 +1699,7 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) { }
         });
         String state = paused ? "Сейчас на паузе: ток задан вручную.\n\n" : "";
-        layout.addView(tv(state + "Ток меняется сам по 1 А, от " + min + " до " + cap + " А, не чаще раза в минуту. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
+        layout.addView(tv(state + "Ток меняется сам, от " + min + " до " + cap + " А, не чаще раза в минуту: вверх по 1 А (машина берёт меньше установки, зазор нормален), вниз сразу на весь избыток. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
                 + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока ставит режим на паузу.",
                 12, MUTED, false), lp(-1, -2, 0, 10, 0, 0));
         show.run();
