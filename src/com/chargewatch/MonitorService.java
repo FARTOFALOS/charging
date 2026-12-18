@@ -360,6 +360,8 @@ public class MonitorService extends Service implements Runnable {
                 while (alive() && System.currentTimeMillis() < sentAt + CloudControl.STEP_MS) sleep(500);
             }
         }
+        // A confirmed manual start releases the hold of a manual stop, as checkVerification() does for the LAN path.
+        if (kind == CloudControl.Kind.START) Prefs.get(this).edit().putString(Prefs.MANUAL_HOLD, "0").apply();
         cloudResult(cmd, CommandResult.Status.CONFIRMED, kind == CloudControl.Kind.START ? "Станция сообщила: идёт зарядка"
                 : kind == CloudControl.Kind.STOP ? "Станция сообщила: зарядка остановлена"
                 : "Станция сообщила: " + writes[writes.length - 1] + " А");
@@ -592,9 +594,18 @@ public class MonitorService extends Service implements Runnable {
                                 reportLinkLost(lastOk);
                                 offlineAlerted = true;
                             }
-                            if (handleStatus(f.text)) {
-                                protocol = version;
-                                if (remote) {
+                            // A LAN frame runs the automations inside handleStatus(): they must go through the LAN queue,
+                            // not the cloud one (which refuses automatic commands and would end the limit stop for the session).
+                            // validate() wants protocol 3.3 for a LAN write, so it is set now as well, and both are restored
+                            // when the frame is not accepted.
+                            boolean wasRemote = remote;
+                            String wasProtocol = protocol;
+                            remote = false;
+                            protocol = version;
+                            boolean accepted = false;
+                            try { accepted = handleStatus(f.text); } finally { if (!accepted) { remote = wasRemote; protocol = wasProtocol; } }
+                            if (accepted) {
+                                if (wasRemote) {
                                     cloudSchedule.local();
                                     CloudCmd waiting = cloudCmd.getAndSet(null);
                                     if (waiting != null) cloudResult(waiting, CommandResult.Status.REJECTED,
