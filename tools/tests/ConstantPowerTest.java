@@ -123,7 +123,7 @@ public class ConstantPowerTest {
         sag.u0 = 222;
         sag.run(10 * 60000);
         check(sag.in.set == 18, "voltage 198 → 222 V: 20 A comes down to 18 A (got " + sag.in.set + ")");
-        check(sag.commandsSince(mark) == 2 && sag.singleSteps(), "down in two single steps (the excess is under 2 A)");
+        check(sag.commandsSince(mark) == 1 && sag.in.set == 18, "down in one step by the whole excess (2 A)");
         check(sag.minInterval(mark) >= 60000, "fine steps down at most once a minute");
 
         // --- a far target: one step per minute (owner 18.12), never above the station
@@ -163,15 +163,15 @@ public class ConstantPowerTest {
         Sim edge = new Sim(3);
         edge.u0 = 210; edge.noise = 1; edge.in.set = 20; edge.in.amps = 20; edge.in.targetKw = 20.5 * 210 / 1000;
         edge.run(30 * 60000);
-        check(edge.cmds.isEmpty(), "need 0.5 A above the setpoint (inside half a step + 0.15 A): no command");
+        check(edge.cmds.isEmpty(), "need 0.5 A above the setpoint (inside the 1 A dead band): no command");
         Sim under = new Sim(3);
         under.u0 = 210; under.noise = 1; under.in.set = 20; under.in.amps = 20; under.in.targetKw = 19.5 * 210 / 1000;
         under.run(30 * 60000);
         check(under.cmds.isEmpty(), "need 0.5 A below: no command");
         Sim over = new Sim(3);
-        over.u0 = 210; over.noise = 1; over.in.set = 20; over.in.amps = 20; over.in.targetKw = 20.8 * 210 / 1000;
+        over.u0 = 210; over.noise = 1; over.in.set = 20; over.in.amps = 20; over.in.targetKw = 21.3 * 210 / 1000;
         over.run(30 * 60000);
-        check(over.cmds.size() == 1 && over.in.set == 21, "need 0.8 A above: exactly one step up, then holds (no flip back)");
+        check(over.cmds.size() == 1 && over.in.set == 21, "need 1.3 A above (outside the 1 A dead band): exactly one step up, then holds (no flip back)");
         Sim dips = new Sim();
         dips.in.set = 20; dips.in.amps = 20;
         for (int i = 0; i < 360; i++) { dips.u0 = i % 4 == 0 ? 180 : 200; dips.run(5000); }
@@ -319,7 +319,7 @@ public class ConstantPowerTest {
         check(gp.minInterval(0) >= 60000, "raises at least a minute apart");
         gp.u0 = 225;   // the grid recovers: the car would take more than the target
         gp.run(15 * 60000);
-        check(gp.in.set == 27, "grid 225 V (need 18.7 A, car 20.3 A): one step down to 27 A, then inside the dead band (got " + gp.in.set + ")");
+        check(gp.in.set == 26, "grid 225 V (need 18.7 A, car 20.3 A): drops by the excess to 26 A, then inside the dead band (got " + gp.in.set + ")");
         Sim startup = warm(203, 25, 4.2);
         startup.in.amps = 3;   // the car is still ramping up after a start: an early reading never exceeds a step per minute
         startup.gap = 7.7;

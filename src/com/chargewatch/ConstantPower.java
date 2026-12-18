@@ -15,7 +15,9 @@ import java.util.Locale;
  *   The car's own current is not integrated: a car that limits itself (end of charge) would wind the setpoint up.
  * - One amp per command (the owner's ramp: Feyree tripped an error when the current dropped 16 → 8 A at once),
  *   within [station minimum, min(station maximum, saved line limit)]. No line limit: no command at all.
- * - Dead band ±0.65 A around the setpoint (half a step plus 0.15 A), so a voltage on the edge does not toggle it.
+ * - Dead band ±1 A around the need P / U (a 2 A wide range, owner 18.12: the current may wander between e.g. 19.9 and 20.9 A
+ *   without a command), so a voltage that drifts by a couple of volts, or a car that sits a fraction of an amp off, does not
+ *   move the setpoint.
  * - At most one step per minute (the owner's word 18.12: «подстраивать не часто, раз в минуту»), so every step is
  *   decided only on readings taken under the present setpoint. A 4 A change takes 4 minutes; that is the owner's choice.
  * - The reference is the current the car really takes, not the setpoint: a car takes less than set (owner 18.12: set 28 A,
@@ -41,8 +43,8 @@ final class ConstantPower {
     static final long HOLD_MS = WINDOW_MS;
     static final long RAMP_MS = 60000;
     static final double FAR_A = 2.0;
-    /** A step only when the exact need is this far from the setpoint: half a step plus 0.15 A of hysteresis. */
-    static final double DEADBAND_A = 0.65;
+    /** A step only when the exact need is this far from the current: the range is 2 A wide (owner 18.12). */
+    static final double DEADBAND_A = 1.0;
     /** A raise that adds less than this to the real current is futile; FUTILE_MAX of them in a row: the car limits itself. */
     static final double RAISE_GAIN_A = 0.3;
     static final int FUTILE_MAX = 8;
