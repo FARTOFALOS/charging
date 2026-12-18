@@ -22,8 +22,8 @@ import java.util.Locale;
  *   decided only on readings taken under the present setpoint. A 4 A change takes 4 minutes; that is the owner's choice.
  * - The reference is the current the car really takes, not the setpoint: a car takes less than set (owner 18.12: set 28 A,
  *   the car follows with a gap), so the setpoint is raised until the real current reaches P / U. A car that sags
- *   to ~14 A lets a raise of 1-2 A through (owner 18.12); only when eight raises in a row added less than 0.3 A each (the owner's
- *   case: 20 A set, the car sags to 14 A, a 6-8 A gap) is the car taken to limit itself (end of charge): no raise for 10 minutes, then one more probe. When the grid recovers and
+ *   to ~14 A lets a raise of 1-2 A through (owner 18.12); only when fourteen raises in a row added less than 0.3 A each (owner
+ *   18.12: the car drops from e.g. 22 to 14 A on a sag and takes more only once the setpoint is above the first one) is the car taken to limit itself (end of charge): no raise for 10 minutes, then one more probe. When the grid recovers and
  *   the car takes everything it is given, the real current is above P / U: the setpoint comes down at once by the
  *   whole excess, once a minute (owner 18.12: the house breakers must not trip), at least 1 A. No raise either while the voltage (the median, and the newest reading) is below
  *   the sag threshold; yields to «Защита от просадки»; holds without fresh data, when not charging, after a manual
@@ -47,7 +47,7 @@ final class ConstantPower {
     static final double DEADBAND_A = 1.0;
     /** A raise that adds less than this to the real current is futile; FUTILE_MAX of them in a row: the car limits itself. */
     static final double RAISE_GAIN_A = 0.3;
-    static final int FUTILE_MAX = 8;
+    static final int FUTILE_MAX = 14;
     /** After that, no raise for this long, then one probe. */
     static final long PROBE_MS = 10 * 60000L;
     /** After a command the station refused or did not confirm. */

@@ -334,23 +334,23 @@ public class ConstantPowerTest {
         check(full.in.set == 21 && full.cmds.size() == 1 && full.cmds.get(0)[2] == 21,
                 "car jumps 20 → 28 A, need 20.7 A: one command, 28 → 21 A at once (got " + full.in.set + ", " + full.cmds.size() + " commands)");
 
-        // --- a car that limits itself (end of charge, its own limit): five raises that add nothing, then it stops raising
-        Sim car = warm(200, 20, 4.6);
+        // --- a car that limits itself (end of charge, its own limit): fourteen raises that add nothing, then it stops raising
+        Sim car = warm(200, 16, 4.6);
         car.follow = false; car.in.amps = 14;
-        car.run(12 * 60000);
-        check(car.cmds.size() == 8 && car.in.set == 28 && car.last.reason == ConstantPower.Reason.CAR_LIMITED
-                && car.last.text.endsWith("машина берёт 14,0 А при установке 28 А") && car.last.level == ConstantPower.WARN,
-                "car stays at 14 A: eight futile raises, then «машина берёт 14,0 А при установке 28 А» (got " + car.cmds.size() + ", «" + car.last.text + "»)");
+        car.run(16 * 60000);
+        check(car.cmds.size() == 14 && car.in.set == 30 && car.last.reason == ConstantPower.Reason.CAR_LIMITED
+                && car.last.text.endsWith("машина берёт 14,0 А при установке 30 А") && car.last.level == ConstantPower.WARN,
+                "car stays at 14 A: fourteen futile raises, then «машина берёт 14,0 А при установке 30 А» (got " + car.cmds.size() + ", «" + car.last.text + "»)");
         car.run(5 * 60000);
-        check(car.cmds.size() == 8, "and it does not raise within 10 minutes");
+        check(car.cmds.size() == 14, "and it does not raise within 10 minutes");
         car.run(10 * 60000);
-        check(car.cmds.size() == 9, "then one more probe (got " + car.cmds.size() + ")");
-        Sim wakes = warm(200, 20, 4.6);
+        check(car.cmds.size() == 15, "then one more probe (got " + car.cmds.size() + ")");
+        Sim wakes = warm(200, 16, 4.6);
         wakes.follow = false; wakes.in.amps = 14;
-        wakes.run(12 * 60000);
+        wakes.run(20 * 60000);
         wakes.follow = true; wakes.in.amps = 23;
         wakes.run(20 * 60000);
-        check(wakes.cmds.size() == 8 && wakes.in.set == 28 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
+        check(wakes.cmds.size() == 14 && wakes.in.set == 30 && wakes.last.reason == ConstantPower.Reason.ON_TARGET,
                 "the car takes 23 A again (need 23 A): the warning goes, regulation holds (set " + wakes.in.set + ", " + wakes.cmds.size() + " commands)");
 
         // --- a refused command: waits 5 minutes before trying again

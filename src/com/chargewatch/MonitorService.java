@@ -421,6 +421,9 @@ public class MonitorService extends Service implements Runnable {
     private boolean limitDone;
     // «Постоянная мощность»: the regulator, its command in flight, and whether a limit stop is due.
     private final ConstantPower constantPower = new ConstantPower();
+    /** Car-side limit log (owner 18.12): voltage before the charge, the last current, to see at which sag the car cuts to ~14 A. */
+    private double carIdleVolts = Double.NaN, carLastAmps = Double.NaN;
+    private int carLastSet = -1;
     private String cpCommandId = "";
     private int cpCommandAmps;
     private boolean stopDue;
@@ -1509,6 +1512,7 @@ public class MonitorService extends Service implements Runnable {
             in.schedule = scheduleNear(wall);
             ConstantPower.Decision d = constantPower.decide(tick, in);
             cpVolts = constantPower.volts();
+            logCarJump(wall, in);
             cpLevel = d.level;
             cpLine = d.text;
             if (d.amps < 0 || spec == null) return;
@@ -1531,6 +1535,26 @@ public class MonitorService extends Service implements Runnable {
      * A scheduled start or stop falls in this minute or the next. scheduleTick() skips its minute when any command is
      * in flight, so «Постоянная мощность» keeps the queue free around it.
      */
+    /**
+     * The car cuts its own current (to ~14 A on a sag) or lets go of that limit with the setpoint unchanged: one History
+     * event with the voltage before the charge, the voltage now and the sag between them (owner 18.12: find the car's delta).
+     */
+    private void logCarJump(long wall, ConstantPower.Input in) {
+        double v = telemetry.number(Prefs.str(this, Prefs.DP_VOLTAGE).trim(), 10, wall);
+        if (!in.fresh || !Double.isFinite(in.amps)) return;
+        if (!(in.amps >= 1)) { if (v > 50) carIdleVolts = v; carLastAmps = in.amps; carLastSet = in.set; return; }
+        double was = carLastAmps;
+        boolean sameSet = in.set == carLastSet;
+        carLastAmps = in.amps; carLastSet = in.set;
+        if (!sameSet || !Double.isFinite(was) || was < 1 || Math.abs(in.amps - was) < 3) return;
+        boolean cut = in.amps < was;
+        String sag = Double.isFinite(carIdleVolts) && v > 50 ? ", до зарядки " + Math.round(carIdleVolts) + " В, просадка " + Math.round(carIdleVolts - v) + " В" : "";
+        String text = (cut ? "Машина снизила ток " : "Машина сняла ограничение: ток ") + ConstantPower.one(was) + " → " + ConstantPower.one(in.amps)
+                + " А при установке " + in.set + " А; сеть " + (v > 50 ? Math.round(v) + " В" : "—") + sag;
+        Log.i(TAG, "CAR " + text);
+        History.event(wall, "info", text, "", "{}");
+    }
+
     private boolean scheduleNear(long now) {
         if (!Prefs.flag(this, Prefs.SCHED_ON)) return false;
         java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(this));
