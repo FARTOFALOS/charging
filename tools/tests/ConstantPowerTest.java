@@ -223,6 +223,18 @@ public class ConstantPowerTest {
         gap.run(25000);
         check(gap.last.reason == ConstantPower.Reason.FILTERING && gap.cmds.isEmpty(),
                 "no voltage for 20 s: the window is dropped, no command");
+        // --- idle preset: a high setpoint left on the station comes down to what gives the target, before the car starts
+        Sim pre = warm(224, 28, 4.2);
+        pre.in.charging = false; pre.in.readVolts = 224;
+        pre.run(3000);
+        check(pre.cmds.size() == 1 && pre.cmds.get(0)[2] == 19 && pre.in.set == 19,
+                "idle, 28 A left on the station, 4.2 kW at 224 V: preset to 19 A (got " + pre.in.set + ")");
+        pre.run(5 * 60000);
+        check(pre.cmds.size() == 1 && pre.last.reason == ConstantPower.Reason.IDLE, "then waits for the charge");
+        Sim under16 = warm(224, 16, 4.2);
+        under16.in.charging = false; under16.in.readVolts = 224;
+        under16.run(3 * 60000);
+        check(under16.cmds.isEmpty(), "idle with a setpoint already below the preset: no command");
         Sim idle = warm(198, 18, 4.0);
         idle.in.charging = false;
         check(once(idle) == ConstantPower.Reason.IDLE && idle.last.text.endsWith("ждёт зарядки"), "not charging: waits");

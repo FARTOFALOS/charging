@@ -1504,6 +1504,7 @@ public class MonitorService extends Service implements Runnable {
                 if (Double.isFinite(set) && set == Math.floor(set)) in.set = (int) set;
             }
             in.amps = t.number(dpCur, Prefs.num(this, Prefs.CURRENT_SCALE), wall);
+            in.readVolts = t.number(dpV, 10, wall);
             in.charging = "charing".equals(String.valueOf(t.values.get(dpState))) && in.amps >= Prefs.num(this, Prefs.THRESHOLD);
             in.limitReached = stopDue;
             in.fault = faultBits != 0 || errorActive;

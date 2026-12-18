@@ -58,7 +58,7 @@ final class ConstantPower {
     enum Reason {
         OFF, NO_TARGET, PAUSED, NO_LIMIT, REMOTE, OBSERVE_ONLY, NO_CONTROL, NO_RANGE, LIMIT_BELOW_MIN, STALE, IDLE,
         LIMIT_STOP, FAULT, OUT_OF_RANGE, ABOVE_LIMIT, SAG, BUSY, SCHEDULE, RETRY, FILTERING,
-        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP
+        AT_MAX, LOW_GRID, CAR_LIMITED, AT_MIN, ON_TARGET, WAIT, STEP, PRESET
     }
 
     /** Screen colour of a decision: 0 waiting or idle, 1 regulating, 2 the target is not reached or needs the owner. */
@@ -77,6 +77,7 @@ final class ConstantPower {
         int set = -1;                    // setpoint on the station, A (-1: unknown)
         boolean charging;                // state "charing" and the current at or above the alarm threshold
         double amps = Double.NaN;        // current the car takes, A
+        double readVolts = Double.NaN;   // the newest voltage reading, V (for the idle preset)
         boolean limitReached;            // energy or percent limit: a stop is due
         boolean fault;                   // station fault bits or the error state
         boolean sag;                     // «Защита от просадки» is acting or about to
@@ -173,7 +174,18 @@ final class ConstantPower {
         if (cap < in.min)
             return quiet(Reason.LIMIT_BELOW_MIN, head + " · предел линии " + cap + " А ниже минимума станции " + in.min + " А", WARN);
         if (!in.fresh || in.set < 0) { samples.clear(); return quiet(Reason.STALE, head + " · нет свежих данных", QUIET); }
-        if (!in.charging) { samples.clear(); return quiet(Reason.IDLE, head + " · ждёт зарядки", QUIET); }
+        if (!in.charging) {
+            samples.clear();
+            // Idle preset (owner 18.12): a new charge must not start at a high setpoint left on the station (26-32 A) and
+            // run there for the first minute; keep it at most at what gives the target at the present voltage.
+            int start = amps(in.targetKw, in.readVolts, in.min, cap);
+            if (start > 0 && in.set > start && !in.busy && !in.schedule && !in.limitReached && !in.fault
+                    && !(retrying && now < retryAt) && !(changed && now - changedAt < HOLD_MS)) {
+                pendingUp = false;
+                return new Decision(Reason.PRESET, start, head + " · ждёт зарядки, установка " + in.set + " → " + start + " А", NORMAL);
+            }
+            return quiet(Reason.IDLE, head + " · ждёт зарядки", QUIET);
+        }
         if (in.limitReached) return quiet(Reason.LIMIT_STOP, head + " · лимит достигнут, жду остановки", QUIET);
         if (in.fault) return quiet(Reason.FAULT, head + " · станция сообщает неисправность", WARN);
         if (in.set < in.min || in.set > in.max)
