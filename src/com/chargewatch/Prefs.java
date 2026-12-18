@@ -84,6 +84,7 @@ final class Prefs {
         switch (key) {
             case MAX_AMPS: return "";
             case CONTROL_HAPTICS: return "1";
+            case Feed.ON: return "1";
             case TARIFF: return "4.32";
             case TARIFF_NIGHT: return "2.16";
             case NIGHT_ON: return "1";

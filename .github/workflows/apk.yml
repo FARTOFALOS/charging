@@ -9,11 +9,11 @@ name: APK
 #   ANDROID_KEY_ALIAS         key alias (build.ps1 uses "debug")
 #   ANDROID_KEY_PASSWORD      key password (build.ps1 uses "android")
 # Without them the artifact gets a throwaway key (it will not install over the phone's copy) and no release
-# is published. With them, a push to main or to the release branch also publishes a GitHub Release
+# is published. With them, a push to main, dev or a release branch (listed in the Release step) also publishes a GitHub Release
 # "build-N" with ChargeWatch.apk, which the app's update check offers to install.
 on:
   push:
-    branches: [main, 'claude/**', 'codex/**']
+    branches: [main, dev, 'claude/**', 'codex/**']
   workflow_dispatch:
 
 permissions:
@@ -65,7 +65,7 @@ jobs:
           path: build/ChargeWatch.apk
           retention-days: 30
       - name: Release
-        if: steps.build.outputs.signed == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/cloud-power-outages')
+        if: steps.build.outputs.signed == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/claude/cloud-power-outages' || github.ref == 'refs/heads/claude/project-thread-n0v3i0')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: build-${{ github.run_number }}
