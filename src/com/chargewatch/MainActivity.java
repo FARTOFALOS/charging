@@ -305,6 +305,7 @@ public class MainActivity extends Activity {
 
     // ---- Пульт (redesign): status line, live instrument panel, history chart, current setpoint, one action.
     private Pult.NowPanel nowPanel;
+    private TextView cpText, cpScenario;
     private Pult.TrendChart trend;
     private final TextView[] metricChips = new TextView[3];
     private final TextView[] homeTfChips = new TextView[5];
@@ -360,7 +361,12 @@ public class MainActivity extends Activity {
         panelCard.setBackground(round(GLASS, 22));
         nowPanel = new Pult.NowPanel(this);
         nowPanel.setOnPick(i -> { if (bigTrend != null) { bigTrend.setMetric(i); bigAt = 0; styleBigChips(); } showTab(2); });
+        nowPanel.setOnHold(() -> { haptics.confirmed(this); showConstantPower(); });
         panelCard.addView(nowPanel, new LinearLayout.LayoutParams(-1, -2));
+        cpText = tv("", 12, MUTED, false);
+        cpText.setOnClickListener(v -> showConstantPower());
+        cpText.setVisibility(View.GONE);
+        panelCard.addView(cpText, lp(-1, -2, 0, 6, 0, 0));
         box.addView(panelCard, lp(-1, -2, 0, 0, 0, 10));
 
         LinearLayout chartCard = vbox();
@@ -756,7 +762,7 @@ public class MainActivity extends Activity {
         if (!homeCurrentCanApply) return;
         final int amps = homeCurrentMin + homeCurrentSlider.getProgress();
         final String dpId = String.valueOf(homeCurrentDp);
-        confirm("Задать " + amps + " А?", viaCloud ? CLOUD_NOTE : "Станция получит новый предел тока.", () -> {
+        confirm("Задать " + amps + " А?", (viaCloud ? CLOUD_NOTE : "Станция получит новый предел тока.") + constantPowerPauseNote(), () -> {
             homeCurrentEdited = false;
             if (isPreview()) { toast("Демонстрация: команда станции не отправлялась"); refreshHome(); return; }
             send("Ток " + amps + " А", dpId, amps);
@@ -858,10 +864,13 @@ public class MainActivity extends Activity {
         double threshold = Prefs.num(this, Prefs.THRESHOLD);
         boolean charging = viaCloud ? "charing".equals(state) : fresh && Double.isFinite(amps) && amps >= threshold;
         boolean bad = "error".equals(state) || Double.isFinite(fault) && fault != 0;
-        boolean pending = MonitorService.lastCommand != null &&
-                (MonitorService.lastCommand.status == CommandResult.Status.QUEUED
-                || MonitorService.lastCommand.status == CommandResult.Status.SENT
-                || MonitorService.lastCommand.status == CommandResult.Status.ACKNOWLEDGED);
+        // Only the owner's own command in flight locks the controls: automatic steps («Постоянная мощность» every
+        // 15-60 s, the sag protection) must not hide the Stop button.
+        CommandResult inFlight = MonitorService.lastCommand;
+        boolean pending = inFlight != null && inFlight.userInitiated
+                && (inFlight.status == CommandResult.Status.QUEUED
+                || inFlight.status == CommandResult.Status.SENT
+                || inFlight.status == CommandResult.Status.ACKNOWLEDGED);
 
         int color = GREY;
         String title = "Мониторинг выключен", detail = "", link = "";
@@ -927,6 +936,7 @@ public class MainActivity extends Activity {
         nowPanel.update(hasReading ? amps : Double.NaN, set, capA > 0 ? capA : 32, hasReading ? volts : Double.NaN,
                 lowV, highV, hasReading ? kw : Double.NaN, fresh, lost,
                 lost ? "НЕТ СВЯЗИ · " + age / 1000 + " с" : "", threshold);
+        refreshConstantPower(running);
         refreshTrend();
 
         CommandResult command = MonitorService.lastCommand;
@@ -1580,6 +1590,143 @@ public class MainActivity extends Activity {
         return num(input.getText().toString().replace(',', '.'), Double.NaN);
     }
 
+    // ------------------------------------------------------------------ «Постоянная мощность»
+
+    /** Line under the panel: "" while the mode is off; the service's decision while it runs. */
+    private String constantPowerLine(boolean running) {
+        if (!Prefs.flag(this, Prefs.CP_ON)) return "";
+        String head = ConstantPower.head(Prefs.num(this, Prefs.CP_KW));
+        if (!running) return head + " · мониторинг выключен";
+        String line = MonitorService.cpLine;
+        return line.isEmpty() ? head : line;
+    }
+
+    private int constantPowerColor(boolean running, String line) {
+        int level = running && !line.isEmpty() ? MonitorService.cpLevel : ConstantPower.QUIET;
+        return level == ConstantPower.WARN ? Pult.ROSE : level == ConstantPower.NORMAL ? PULT_AMBER : MUTED;
+    }
+
+    private void refreshConstantPower(boolean running) {
+        String line = constantPowerLine(running);
+        cpText.setText(line);
+        cpText.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+        cpText.setTextColor(constantPowerColor(running, line));
+        double target = Prefs.num(this, Prefs.CP_KW);
+        nowPanel.setTarget(line.isEmpty() || !(target > 0) ? Double.NaN : target,
+                running && MonitorService.cpLevel != ConstantPower.QUIET);
+    }
+
+    /** Appended to the confirmation of a current set by hand. */
+    private String constantPowerPauseNote() {
+        return Prefs.flag(this, Prefs.CP_ON) && !Prefs.flag(this, Prefs.CP_PAUSED)
+                ? "\n\nПостоянная мощность встанет на паузу; продолжить — удержанием цифры кВт на Пульте." : "";
+    }
+
+    /**
+     * Target power for «Постоянная мощность» (owner, 18.12.2026): opened by holding the kW figure on the Pult for 2 s.
+     * The slider runs in 0.1 kW from the station minimum to the line limit at the present voltage. The regulator itself
+     * is ConstantPower, run by MonitorService; nothing is sent from here.
+     */
+    private void showConstantPower() {
+        final boolean on = Prefs.flag(this, Prefs.CP_ON), paused = on && Prefs.flag(this, Prefs.CP_PAUSED);
+        final double saved = Prefs.num(this, Prefs.CP_KW);
+        int[] spec = MonitorService.currentSpec();
+        double limit = Prefs.get(this).contains(Prefs.MAX_AMPS) ? Prefs.num(this, Prefs.MAX_AMPS) : 0;
+        String problem = !(limit > 0)
+                ? "Сначала задайте допустимый ток вашей линии: «Ещё → Настройки → Безопасность управления». Режим повышает ток только до этого предела."
+                : spec == null ? "Номинал станции ещё не получен. Включите мониторинг и дождитесь связи со станцией по Wi-Fi."
+                : Math.min(spec[2], Math.floor(limit)) < spec[1]
+                ? "Предел линии " + (int) limit + " А ниже минимального тока станции " + spec[1] + " А." : "";
+        if (!problem.isEmpty()) {
+            AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("Постоянная мощность").setMessage(problem).setNegativeButton("Закрыть", null);
+            if (!(limit > 0)) b.setPositiveButton("Открыть настройки", (d, w) -> { moreSub = 2; showTab(4); });
+            if (on) b.setNeutralButton("Выключить режим", (d, w) -> setConstantPower(false, saved));
+            b.show();
+            return;
+        }
+        final int min = spec[1], cap = (int) Math.min(spec[2], Math.floor(limit));
+        long now = System.currentTimeMillis();
+        TelemetrySnapshot reading = MonitorService.telemetry;
+        double measured = MonitorService.cpVolts;
+        if (!Double.isFinite(measured)) measured = reading.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
+        final boolean assumed = !(measured > 50);
+        final double volts = assumed ? 230 : measured;
+        double kwNow = reading.number("109", 10, now);
+        double initial = saved > 0 ? saved : kwNow > 0 ? kwNow : volts * min / 1000;
+        int start = (int) Math.round(initial * 10);
+        // Tenths of a kW; a saved target outside today's range stays where it was.
+        final int from = Math.min((int) Math.ceil(volts * min / 100), start), to = Math.max((int) Math.floor(volts * cap / 100), start);
+
+        LinearLayout layout = vbox();
+        layout.setPadding(dp(20), dp(8), dp(20), dp(4));
+        final TextView value = tv("", 40, PULT_AMBER, false);
+        value.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        layout.addView(value);
+        final TextView hint = tv("", 13, MUTED, false);
+        layout.addView(hint, lp(-1, -2, 0, 4, 0, 8));
+        LinearLayout row = hbox();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        final SeekBar bar = new SeekBar(this);
+        bar.setMax(to - from);
+        bar.setProgress(start - from);
+        bar.setContentDescription("Цель мощности, киловатты");
+        bar.setProgressTintList(ColorStateList.valueOf(PULT_AMBER));
+        bar.setThumbTintList(ColorStateList.valueOf(0xFFFFF6E6));
+        final Runnable show = () -> {
+            double kw = (from + bar.getProgress()) / 10.0, need = kw * 1000 / volts;
+            value.setText(ConstantPower.one(kw) + " кВт");
+            String at = " при " + Math.round(volts) + " В" + (assumed ? " (сеть пока неизвестна)" : "");
+            hint.setText(need >= cap + ConstantPower.DEADBAND_A ? "больше предела: упор " + cap + " А" + at
+                    : need <= min - ConstantPower.DEADBAND_A ? "меньше минимума станции " + min + " А" + at
+                    : "≈ " + ConstantPower.amps(kw, volts, min, cap) + " А" + at);
+        };
+        Button minus = pill("−", CARD2, TXT);
+        minus.setMinWidth(0); minus.setMinimumWidth(0); minus.setPadding(0, 0, 0, 0);
+        minus.setContentDescription("Меньше на 0,1 кВт");
+        minus.setOnClickListener(v -> { bar.setProgress(bar.getProgress() - 1); haptics.tick(this); show.run(); });
+        row.addView(minus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        row.addView(bar, new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button plus = pill("+", CARD2, TXT);
+        plus.setMinWidth(0); plus.setMinimumWidth(0); plus.setPadding(0, 0, 0, 0);
+        plus.setContentDescription("Больше на 0,1 кВт");
+        plus.setOnClickListener(v -> { bar.setProgress(bar.getProgress() + 1); haptics.tick(this); show.run(); });
+        row.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        layout.addView(row);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) haptics.tick(MainActivity.this); show.run(); }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        String state = paused ? "Сейчас на паузе: ток задан вручную.\n\n" : "";
+        layout.addView(tv(state + "Ток меняется сам по 1 А, от " + min + " до " + cap + " А: при большом расхождении раз в 15 с, "
+                + "рядом с целью не чаще раза в минуту. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
+                + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока ставит режим на паузу.",
+                12, MUTED, false), lp(-1, -2, 0, 10, 0, 0));
+        show.run();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(layout);
+        AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Постоянная мощность").setView(scroll).setNegativeButton("Отмена", null)
+                .setPositiveButton(!on ? "Включить" : paused ? "Продолжить" : "Сохранить",
+                        (d, w) -> setConstantPower(true, (from + bar.getProgress()) / 10.0));
+        if (on) b.setNeutralButton("Выключить режим", (d, w) -> setConstantPower(false, saved));
+        b.show();
+    }
+
+    private void setConstantPower(boolean on, double kw) {
+        if (on && !(kw > 0)) return;
+        SharedPreferences.Editor edit = Prefs.get(this).edit()
+                .putString(Prefs.CP_ON, on ? "1" : "0").putString(Prefs.CP_PAUSED, "0");
+        if (on) edit.putString(Prefs.CP_KW, String.format(Locale.US, "%.1f", kw));
+        edit.apply();
+        History.event(System.currentTimeMillis(), "info",
+                on ? "Постоянная мощность: цель " + ConstantPower.one(kw) + " кВт" : "Постоянная мощность выключена", "", "{}");
+        haptics.confirmed(this);
+        if (tab == 0) refreshHome();
+        if (tab == 1) refreshControl();
+    }
+
     // ------------------------------------------------------------------ CONTROL
 
     private void buildControl(FrameLayout content) {
@@ -1617,7 +1764,7 @@ public class MainActivity extends Activity {
                 int curSet = (int) num(str(viaCloud ? MonitorService.cloudView.json() : parse(MonitorService.lastDps), dpId), -1);
                 String warn = amps > curSet && curSet > 0 ? "\n\nВы увеличиваете ток: убедитесь, что проводка и автомат рассчитаны на " + amps + " А." : "";
                 confirm("Установить ток " + amps + " А?", (viaCloud ? CLOUD_NOTE + "\n\n" : "") + "Зарядка изменит ток прямо сейчас. Предел приложения: "
-                        + (int) Prefs.num(MainActivity.this, Prefs.MAX_AMPS) + " А (меняется в Настройках)." + warn, new Runnable() {
+                        + (int) Prefs.num(MainActivity.this, Prefs.MAX_AMPS) + " А (меняется в Настройках)." + warn + constantPowerPauseNote(), new Runnable() {
                     @Override public void run() {
                         send("Ток " + amps + " А", dpId, Integer.valueOf(amps));
                         curDirty = false;
@@ -1745,6 +1892,17 @@ public class MainActivity extends Activity {
         field(s1, "Ток при просадке, А", Prefs.SAG_A, InputType.TYPE_CLASS_NUMBER);
         s1.addView(saveButton(), lp(-1, dp(44), 0, 8, 0, 0));
 
+        LinearLayout sp = card(box);
+        sp.addView(tv("⚡ Постоянная мощность", 15, TXT, true));
+        sp.addView(tv("Держит заданные кВт: при просадке сети повышает ток, при росте напряжения снижает, по 1 А и только до предела линии. "
+                + "Только по домашнему Wi-Fi; уступает защите от просадки. На Пульте: удерживайте цифру кВт 2 секунды.", 12, MUTED, false),
+                lp(-1, -2, 0, 4, 0, 0));
+        cpScenario = tv("", 13, MUTED, false);
+        sp.addView(cpScenario, lp(-1, -2, 0, 8, 0, 0));
+        Button cpSetup = pill("Настроить", CARD2, BLUE);
+        cpSetup.setOnClickListener(v -> showConstantPower());
+        sp.addView(cpSetup, lp(-1, dp(44), 0, 8, 0, 0));
+
         LinearLayout s2 = card(box);
         s2.addView(tv("🔋 Остановка по энергии или проценту", 15, TXT, true));
         s2.addView(tv("Останавливает зарядку, когда отдано заданное количество кВт·ч или оценка достигла целевого процента.", 12, MUTED, false), lp(-1, -2, 0, 4, 0, 0));
@@ -1774,6 +1932,9 @@ public class MainActivity extends Activity {
         }
         scenarioStatus.setText(status);
         scenarioStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        String cp = constantPowerLine(MonitorService.running);
+        cpScenario.setText(cp.isEmpty() ? "Выключено" : cp);
+        cpScenario.setTextColor(constantPowerColor(MonitorService.running, cp));
         ctlStatus.setText(MonitorService.observationOnly ? "Только наблюдение. Для управления перезапустите мониторинг обычной кнопкой."
                 : !MonitorService.running ? "Мониторинг выключен: включите его на главной вкладке, чтобы управлять зарядкой."
                 : viaCloud ? "Управление через облако Tuya: ток, запуск и остановка. Таймеры и RFID — только по домашнему Wi-Fi."

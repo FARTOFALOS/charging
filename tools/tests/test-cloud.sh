@@ -9,9 +9,12 @@ echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json" |
 src="$repo/src/com/chargewatch"
 javac -nowarn --release 8 -encoding UTF-8 -cp "$json" -d "$out" "$src/CloudReader.java" "$src/CloudControl.java" "$src/CloudSchedule.java" \
   "$src/TelemetrySnapshot.java" "$src/CurrentDrop.java" "$src/PowerWatch.java" "$src/UpdateLogic.java" "$src/FeedLogic.java" \
-  "$repo/tools/tests/CloudReaderTest.java" "$repo/tools/tests/PowerWatchTest.java" "$repo/tools/tests/UpdaterTest.java" "$repo/tools/tests/CloudControlTest.java" "$repo/tools/tests/FeedLogicTest.java"
+  "$src/ConstantPower.java" \
+  "$repo/tools/tests/CloudReaderTest.java" "$repo/tools/tests/PowerWatchTest.java" "$repo/tools/tests/UpdaterTest.java" "$repo/tools/tests/CloudControlTest.java" "$repo/tools/tests/FeedLogicTest.java" \
+  "$repo/tools/tests/ConstantPowerTest.java"
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.CloudReaderTest
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.PowerWatchTest
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.UpdaterTest
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.CloudControlTest
 java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.FeedLogicTest
+java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "$out:$json" com.chargewatch.ConstantPowerTest

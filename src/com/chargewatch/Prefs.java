@@ -50,6 +50,10 @@ final class Prefs {
     static final String SCHED_ON = "sched_on";
     static final String SCHED_START = "sched_start";
     static final String SCHED_STOP = "sched_stop";
+    /** «Постоянная мощность» (ConstantPower, owner 18.12.2026): off by default; target kW; paused by a manual current. */
+    static final String CP_ON = "cp_on";
+    static final String CP_KW = "cp_kw";
+    static final String CP_PAUSED = "cp_paused";
     static final String CAR_CONFIRMED = "car_estimate_confirmed";
     static final String CAR_SESSION = "car_estimate_session";
     static final String CAR_ENTERED = "car_estimate_entered";
@@ -61,7 +65,8 @@ final class Prefs {
     static final String[] STRING_KEYS = {IP, DEV_ID, VERSION, DP_CURRENT, CURRENT_SCALE, DP_STATE, STATE_ERROR,
             DP_VOLTAGE, DP_FAULT, THRESHOLD, LOW_V, HIGH_V, PLUGGED_MIN, TEMP_MAX, ALARM_MODE, TG_TOKEN, TG_CHAT,
             MAX_AMPS, TARIFF, TARIFF_NIGHT, NIGHT_ON, NIGHT_START, NIGHT_END, CURRENCY, HISTORY_DAYS, CAR_KWH, START_PCT,
-            TARGET_PCT, EFF, AUTO_SAG, SAG_V, SAG_A, AUTO_KWH, AUTO_PCT, SCHED_ON, SCHED_START, SCHED_STOP};
+            TARGET_PCT, EFF, AUTO_SAG, SAG_V, SAG_A, AUTO_KWH, AUTO_PCT, SCHED_ON, SCHED_START, SCHED_STOP,
+            CP_ON, CP_KW, CP_PAUSED};
 
     /** Mark the legacy migration complete without replacing any user settings. */
     static void migrate(Context c) {
@@ -98,6 +103,9 @@ final class Prefs {
             case TEMP_MAX: return "60";
             case SAG_V: return "195";
             case SAG_A: return "10";
+            case CP_ON: return "0";
+            case CP_KW: return "";
+            case CP_PAUSED: return "0";
             case AUTO_KWH: return "0";
             case AUTO_PCT: return "0";
             case CAR_KWH: return "";
