@@ -1487,7 +1487,6 @@ public class MonitorService extends Service implements Runnable {
             ConstantPower.Input in = new ConstantPower.Input();
             in.on = Prefs.flag(this, Prefs.CP_ON);
             in.targetKw = Prefs.num(this, Prefs.CP_KW);
-            in.paused = Prefs.flag(this, Prefs.CP_PAUSED);
             if (Prefs.get(this).contains(Prefs.MAX_AMPS) && Prefs.num(this, Prefs.MAX_AMPS) > 0)
                 in.lineLimit = Prefs.num(this, Prefs.MAX_AMPS);
             in.remote = remote;
@@ -1516,8 +1515,6 @@ public class MonitorService extends Service implements Runnable {
             in.fault = faultBits != 0 || errorActive;
             // Counting or dropping (sagSince), holding or restoring (sagActive). Not sagCommandId: a queued sag command that a
             // manual start or stop removed never gets a result, and its id would hold this mode for good.
-            in.sag = false;   // the sag protection is off while this mode is on (owner 19.12)
-            in.sagV = Prefs.num(this, Prefs.SAG_V);
             in.busy = hasPendingOperation() || tick < manualPriorityUntil;
             in.schedule = scheduleNear(wall);
             ConstantPower.Decision d = constantPower.decide(tick, in);
