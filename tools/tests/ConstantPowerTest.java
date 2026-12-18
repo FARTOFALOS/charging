@@ -365,6 +365,12 @@ public class ConstantPowerTest {
                 && full.last.text.contains("машина почти заряжена"),
                 "taper, car 15 A at 22 A set: setpoint down to 17 A (car + 2 A), no raises, «машина почти заряжена» (set " + full.in.set + ")");
 
+        // --- a manual 25 A over a 4.1 kW target at 190 V, the car taking 0.8 A over the setpoint: one cut, straight to 21 A
+        Sim hand25 = warm(190, 25, 4.1);
+        hand25.follow = false; hand25.in.amps = 25.8;
+        hand25.run(1000);
+        check(hand25.cmds.size() == 1 && hand25.cmds.get(0)[2] == 21, "25 A by hand, car 25.8 A, need 21.6 A: one command straight to 21 A (got " + hand25.cmds.get(0)[2] + ")");
+
         // --- a car that stays at 14 A: raised by 1 A a minute up to its current + 10 A, no further (owner 18.12)
         Sim car = warm(200, 16, 4.6);
         car.follow = false; car.in.amps = 14;

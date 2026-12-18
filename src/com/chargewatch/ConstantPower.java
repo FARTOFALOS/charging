@@ -222,9 +222,13 @@ final class ConstantPower {
         int kwDown = Math.max(in.min, (int) Math.floor(need + 1.0));
         top = Math.min(top, kwDown);
         if (in.set > top) {
-            // Too much headroom over the car's current: a sudden demand (climate, the car letting go) would take it all.
+            // Too much over the target or over the car's current: straight to the current that gives the target (owner
+            // 19.12: one cut, not 25 -> 22 -> 21), or to the headroom limit if that is lower.
             futile = 0;
-            want = top;
+            want = Math.min(top, kwCap);
+            // The car may take a little more than the setpoint (0.8 A over, 19.12): cut by what it really takes too.
+            if (ref > need) want = Math.min(want, in.set - (int) Math.round(ref - need));
+            want = Math.max(in.min, want);
         } else if (need >= ref + DEADBAND_A) {
             if (in.set >= cap)
                 return quiet(Reason.AT_MAX, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : ""), WARN);
