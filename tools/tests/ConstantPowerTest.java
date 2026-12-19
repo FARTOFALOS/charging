@@ -116,6 +116,23 @@ public class ConstantPowerTest {
         climate.run(70000);
         check(climate.cmds.size() == before + 1 && climate.in.set == 20, "the car jumps to 32 A: within a minute one cut back to 20 A (set " + climate.in.set + ", " + climate.last.reason + " " + climate.last.text + ")");
 
+        // 19.12 13:42: set 27 A, the car limits itself at 20.9 A, then jumps to 27.8 A; a cut 6 s later tripped the station
+        Sim jump = warm(209, 27, 4.2);
+        jump.follow = false; jump.in.amps = 20.9;
+        jump.run(2 * 60000);
+        int beforeJump = jump.cmds.size();
+        jump.in.amps = 27.8;
+        jump.run(29000);
+        check(jump.cmds.size() == beforeJump && jump.last.reason == ConstantPower.Reason.WAIT, "the car jumps 20.9 → 27.8 A: no command for 30 s (" + jump.last.reason + " " + jump.last.text + ")");
+        jump.run(32000);
+        check(jump.cmds.size() == beforeJump + 1 && jump.cmds.get(beforeJump)[2] < 27, "then one cut (" + (jump.cmds.size() - beforeJump) + ")");
+
+        // 13:34–13:42: the need between two setpoints (car = set − 6 A, need ≈ 21.4 A): no 27 ↔ 28 every minute
+        Sim flip = warm(200, 27, 4.28);
+        flip.gap = 6; flip.in.amps = 21; flip.noise = 3;
+        flip.run(30 * 60000);
+        check(flip.cmds.size() <= 2, "need between two setpoints: at most a step and no back-and-forth in 30 min (" + flip.cmds.size() + " commands)");
+
         Sim recover = warm(198, 20, 4.0);
         recover.u0 = 222;
         recover.run(5 * 60000);

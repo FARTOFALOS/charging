@@ -35,6 +35,19 @@ final class ConstantPower {
     /** After a command the station refused or did not confirm. */
     static final long RETRY_MS = 5 * 60000L;
     static final int STEP_A = 1;
+    /**
+     * 19.12 13:42: the car jumped 20.9 → 27.8 A at set 27 A, our cut 27 → 21 A came 6 s later, and a second after it the
+     * station stopped on its own fault «перегрузка по току». The owner cuts 6 A by hand without a fault: the car was not
+     * yet settled. After a jump of the car's current (3 A or more, the setpoint unchanged) nothing is sent for 30 s.
+     */
+    static final double JUMP_A = 3;
+    static final long SETTLE_MS = 30000;
+    /**
+     * Before that, 13:34–13:42, the setpoint went 27 ↔ 28 A almost every minute: the need lay between the two. A step
+     * back against the previous one within 10 minutes is sent only when the error is 1.5 A or more.
+     */
+    static final double REVERSE_A = 1.5;
+    static final long REVERSE_MS = 10 * 60000L;
     private static final int MAX_SAMPLES = 240;
 
     enum Reason {
@@ -94,6 +107,11 @@ final class ConstantPower {
     private int raisedTo = -1;
     private double raisedFrom = Double.NaN;
     private long noRaiseUntil;
+    private double prevAmps = Double.NaN;
+    private int prevAmpsSet = -1;
+    private long jumpAt = Long.MIN_VALUE / 2;
+    private int lastDir;
+    private long lastDirAt;
 
     /** A voltage reading of the station (V) at monotonic time t (ms). Repeats and impossible values are ignored. */
     void voltage(long t, double v) {
@@ -134,6 +152,10 @@ final class ConstantPower {
             if (lastSet >= 0) { changed = true; changedAt = now; }
             lastSet = in.set;
         }
+        if (in.charging && Double.isFinite(in.amps)) {
+            if (Double.isFinite(prevAmps) && in.set == prevAmpsSet && Math.abs(in.amps - prevAmps) >= JUMP_A) jumpAt = now;
+            prevAmps = in.amps; prevAmpsSet = in.set;
+        } else { prevAmps = Double.NaN; lastDir = 0; }
         String head = head(in.targetKw);
         if (!in.on) { retrying = false; return new Decision(Reason.OFF, -1, "", QUIET); }
         if (!(in.targetKw > 0)) return quiet(Reason.NO_TARGET, "Цель мощности не задана", WARN);
@@ -189,12 +211,18 @@ final class ConstantPower {
             if (now < noRaiseUntil)
                 return quiet(Reason.CAR_LIMITED, head + " · машина берёт " + one(ref) + " А при установке " + in.set + " А, больше не берёт", WARN);
         } else if (in.set <= in.min) return quiet(Reason.AT_MIN, head + " · минимум станции " + in.min + " А", WARN);
+        int dir = err > 0 ? 1 : -1;
+        if (dir == -lastDir && now - lastDirAt < REVERSE_MS && Math.abs(err) < REVERSE_A)
+            return quiet(Reason.ON_TARGET, head + " · держу " + one(ref * volts / 1000) + " кВт (" + one(ref) + " А, установка " + in.set + " А): цель между двумя уставками", NORMAL);
         int want = (int) Math.max(in.min, Math.min(cap, in.set + Math.round(err)));
         if (want == in.set) want = in.set + (err > 0 ? 1 : -1);
         want = Math.max(in.min, Math.min(cap, want));
         if (changed && now - changedAt < HOLD_MS)
             return quiet(Reason.WAIT, head + " · " + in.set + " → " + want + " А через " + seconds(changedAt + HOLD_MS - now), NORMAL);
+        if (now - jumpAt < SETTLE_MS)
+            return quiet(Reason.WAIT, head + " · ток машины скачком изменился, жду " + seconds(jumpAt + SETTLE_MS - now), NORMAL);
         raised = want > in.set; raisedTo = want; raisedFrom = ref;
+        lastDir = want > in.set ? 1 : -1; lastDirAt = now;
         return new Decision(Reason.STEP, want, head + " · " + in.set + " → " + want + " А", NORMAL);
     }
 
