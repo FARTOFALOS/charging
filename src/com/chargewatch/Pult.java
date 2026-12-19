@@ -9,6 +9,7 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -30,6 +31,7 @@ final class Pult {
     static int alpha(int color, float a) { return (Math.round(Math.max(0, Math.min(1, a)) * 255) << 24) | (color & 0xFFFFFF); }
 
     interface OnPick { void pick(int index); }
+    interface OnHold { void hold(); }
 
     // ------------------------------------------------------------------ background light
 
@@ -76,6 +78,22 @@ final class Pult {
         private long lastFrame;
         private final float[] colLeft = new float[3], colRight = new float[3];
         private OnPick pick;
+        /** Holding the kW figure this long opens «Постоянная мощность» (the owner's gesture, 18.12.2026). */
+        static final long HOLD_MS = 2000;
+        private OnHold hold;
+        private float downX, downY;
+        private long holdStart;
+        private boolean held;
+        private double targetKw = Double.NaN;
+        private boolean targetActive;
+        private final Runnable holdDone = new Runnable() {
+            @Override public void run() {
+                if (holdStart == 0) return;
+                holdStart = 0; held = true;
+                invalidate();
+                if (hold != null) hold.hold();
+            }
+        };
 
         NowPanel(Context c) {
             super(c);
@@ -85,6 +103,15 @@ final class Pult {
         }
 
         void setOnPick(OnPick listener) { pick = listener; }
+
+        void setOnHold(OnHold listener) { hold = listener; setLongClickable(listener != null); }
+
+        /** Target of «Постоянная мощность» on the kW instrument (NaN: none); dim while it is not regulating. */
+        void setTarget(double kw, boolean active) {
+            if (Double.compare(kw, targetKw) == 0 && active == targetActive) return;
+            targetKw = kw; targetActive = active;
+            invalidate();
+        }
 
         void update(double amps, double set, double maxA, double volts, double lowV, double highV, double kw,
                     boolean fresh, boolean lost, String lostText, double lowThreshold) {
@@ -97,11 +124,57 @@ final class Pult {
             invalidate();
         }
 
+        private int column(float x) {
+            for (int i = 0; i < 3; i++) if (x >= colLeft[i] - 6 * d && x <= colRight[i] + 6 * d) return i;
+            return -1;
+        }
+
+        /** A tap opens the column's chart; holding the kW column for 2 s opens the target instead. */
         @Override public boolean onTouchEvent(MotionEvent e) {
-            if (e.getAction() == MotionEvent.ACTION_UP && pick != null) {
-                for (int i = 0; i < 3; i++) if (e.getX() >= colLeft[i] - 6 * d && e.getX() <= colRight[i] + 6 * d) { pick.pick(i); break; }
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX(); downY = e.getY(); held = false;
+                    if (hold != null && column(downX) == 2) {
+                        holdStart = SystemClock.uptimeMillis();
+                        postDelayed(holdDone, HOLD_MS);
+                        invalidate();
+                    }
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (holdStart != 0 && Math.hypot(e.getX() - downX, e.getY() - downY) > 12 * d) cancelHold();
+                    break;
+                case MotionEvent.ACTION_UP:
+                    cancelHold();
+                    if (!held && pick != null) { int i = column(e.getX()); if (i >= 0) pick.pick(i); }
+                    held = false;
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    cancelHold();
+                    held = false;
+                    break;
+                default:
+                    break;
             }
             return true;
+        }
+
+        private void cancelHold() {
+            if (holdStart == 0) return;
+            holdStart = 0;
+            removeCallbacks(holdDone);
+            invalidate();
+        }
+
+        /** Accessibility services long-press the panel instead of holding the kW figure. */
+        @Override public boolean performLongClick() {
+            if (hold == null) return super.performLongClick();
+            hold.hold();
+            return true;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelHold();
+            super.onDetachedFromWindow();
         }
 
         @Override protected void onMeasure(int w, int h) {
@@ -135,7 +208,14 @@ final class Pult {
                 c.drawText(lostText, W, 10 * d, t);
                 t.setFakeBoldText(false); t.setLetterSpacing(0); t.setTextAlign(Paint.Align.LEFT);
             }
-            if (live && isShown()) postInvalidateOnAnimation();
+            if (holdStart != 0) {
+                // Progress of the 2-second hold, under the kW figure.
+                float progress = Math.min(1f, (SystemClock.uptimeMillis() - holdStart) / (float) HOLD_MS), hy = 47 * d;
+                p.setShader(null); p.setPathEffect(null); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * d);
+                p.setColor(alpha(AMBER, .25f)); c.drawLine(colLeft[2], hy, colRight[2], hy, p);
+                p.setColor(AMBER); c.drawLine(colLeft[2], hy, colLeft[2] + progress * (colRight[2] - colLeft[2]), hy, p);
+            }
+            if ((live || holdStart != 0) && isShown()) postInvalidateOnAnimation();
         }
 
         private void drawColumn(Canvas c, int i, float x, float cw, float top, float y0, float y1, double ri, double rp) {
@@ -183,7 +263,10 @@ final class Pult {
                 p.setStyle(Paint.Style.STROKE); p.setColor(alpha(VIOLET, .6f)); p.setPathEffect(new DashPathEffect(new float[]{3 * d, 3 * d}, 0));
                 c.drawLine(fx0, yLo, fx1, yLo, p); c.drawLine(fx0, yHi, fx1, yHi, p); p.setPathEffect(null);
             }
-            if (!Double.isFinite(v)) return;
+            if (!Double.isFinite(v)) {
+                if (i == 2) drawTarget(c, fx0, fx1, fy1, fh, lo, hi);
+                return;
+            }
             float level = (float) Math.max(0.008, Math.min(1, (v - lo) / (hi - lo)));
             float ly = fy1 - level * fh, ix0 = fx0 + 2 * d, ix1 = fx1 - 2 * d;
             c.save();
@@ -238,6 +321,20 @@ final class Pult {
                 path.moveTo(fx1 + 2 * d, sy); path.lineTo(fx1 + 8 * d, sy - 4 * d); path.lineTo(fx1 + 8 * d, sy + 4 * d); path.close();
                 c.drawPath(path, p);
             }
+            if (i == 2) drawTarget(c, fx0, fx1, fy1, fh, lo, hi);
+        }
+
+        /** The power target as the current column shows its setpoint: an amber dashed line with a pointer. */
+        private void drawTarget(Canvas c, float fx0, float fx1, float fy1, float fh, double lo, double hi) {
+            if (!Double.isFinite(targetKw)) return;
+            float ty = (float) (fy1 - Math.max(0, Math.min(1, (targetKw - lo) / (hi - lo))) * fh);
+            p.setShader(null); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1);
+            p.setColor(alpha(AMBER, targetActive ? .9f : .4f));
+            p.setPathEffect(new DashPathEffect(new float[]{4 * d, 3 * d}, 0));
+            c.drawLine(fx0, ty, fx1, ty, p); p.setPathEffect(null);
+            p.setStyle(Paint.Style.FILL); path.reset();
+            path.moveTo(fx1 + 2 * d, ty); path.lineTo(fx1 + 8 * d, ty - 4 * d); path.lineTo(fx1 + 8 * d, ty + 4 * d); path.close();
+            c.drawPath(path, p);
         }
     }
 

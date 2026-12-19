@@ -22,8 +22,8 @@ import java.util.concurrent.TimeUnit;
 final class Discovery {
     private Discovery() { }
 
-    static String find(String devId, String key, String version) {
-        List<String> candidates = openHosts();
+    static String find(String devId, String key, String version, boolean wifiOnly) {
+        List<String> candidates = openHosts(wifiOnly);
         for (String host : candidates) {
             String v = ("auto".equals(version) || version.isEmpty()) ? null : version;
             if (v == null) v = TuyaClient.detectVersion(host, devId, key, 3000);
@@ -51,7 +51,7 @@ final class Discovery {
     }
 
     /** Hosts with the Tuya port open on every private IPv4 /24 this phone is attached to. */
-    private static List<String> openHosts() {
+    private static List<String> openHosts(boolean wifiOnly) {
         final List<String> found = Collections.synchronizedList(new ArrayList<String>());
         ExecutorService pool = Executors.newFixedThreadPool(48);
         try {
@@ -59,6 +59,7 @@ final class Discovery {
             while (ifs != null && ifs.hasMoreElements()) {
                 NetworkInterface ni = ifs.nextElement();
                 if (!ni.isUp() || ni.isLoopback()) continue;
+                if (wifiOnly && !ni.getName().matches("(swlan|wlan|ap).*")) continue;
                 Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress a = addrs.nextElement();

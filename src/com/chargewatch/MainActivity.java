@@ -75,6 +75,9 @@ public class MainActivity extends Activity {
     private TextView homeSetpoint, homeCurrentHint;
     private int homeCurrentMin, homeCurrentMax, homeCurrentDp = -1;
     private boolean homeCurrentEdited, homeCurrentDragging, homeCurrentCanApply;
+    /** Away from home with «Управление через облако» on, and the last poll found the station online. */
+    private boolean viaCloud;
+    static final String CLOUD_NOTE = "Команда уйдёт через облако Tuya. Перед отправкой приложение заново прочитает станцию; при зарядке ток снижается по 1 А. Результат подтверждает ответ станции.";
     private Widgets.EnergyDial energyDial;
     private TextView powerUnit;
     private String hapticResultId = "";
@@ -139,6 +142,18 @@ public class MainActivity extends Activity {
     private LinearLayout eventList;
     private TextView dpTable, chgView, rawView;
     private final Map<String, EditText> fields = new LinkedHashMap<>();
+
+    /** "обновлено 14:20 (12 мин назад) · следующее через 17:42": the last cloud poll and a countdown to the next. */
+    static String cloudTimer(long now) {
+        long at = MonitorService.cloudPolledAt, next = MonitorService.cloudNextAt;
+        if (at <= 0) return "жду первого опроса";
+        long ago = Math.max(0, now - at), left = next - now;
+        String s = "обновлено " + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(at))
+                + (ago < 60000 ? " (только что)" : " (" + ago / 60000 + " мин назад)");
+        if (next > 0 && left > 0) s += String.format(Locale.US, " · следующее через %d:%02d", left / 60000, left / 1000 % 60);
+        else if (next > 0) s += " · опрашиваю…";
+        return s;
+    }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -221,8 +236,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); }
-    @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); }
+    @Override protected void onResume() { super.onResume(); MonitorService.refreshRemote(); resumed = true; h.removeCallbacks(refresh); h.post(refresh); updateDndUi(); Updater.onResume(this); }
+    @Override protected void onPause() { super.onPause(); resumed = false; h.removeCallbacks(refresh); if (energyDial != null) energyDial.stopAnimation(); Updater.onPause(this); }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putInt("selected_panel", tab); out.putInt("more_sub", moreSub); }
 
     @Override public void onBackPressed() {
@@ -290,6 +305,7 @@ public class MainActivity extends Activity {
 
     // ---- Пульт (redesign): status line, live instrument panel, history chart, current setpoint, one action.
     private Pult.NowPanel nowPanel;
+    private TextView cpText, cpScenario;
     private Pult.TrendChart trend;
     private final TextView[] metricChips = new TextView[3];
     private final TextView[] homeTfChips = new TextView[5];
@@ -329,6 +345,7 @@ public class MainActivity extends Activity {
         connectionText = tv("", 12, MUTED, false);
         connectionText.setGravity(Gravity.END);
         connectionText.setOnClickListener(view -> {
+            if (MonitorService.remote) { MonitorService.refreshRemote(); toast("Запрос показаний Tuya"); return; }
             if (!MonitorService.running || !MonitorService.observationOnly) return;
             confirm("Разрешить управление?", "После переключения доступны ручные команды и включённые сценарии.",
                     () -> startService(new Intent(this, MonitorService.class).setAction(MonitorService.ACTION_ALLOW_CONTROL)));
@@ -344,7 +361,12 @@ public class MainActivity extends Activity {
         panelCard.setBackground(round(GLASS, 22));
         nowPanel = new Pult.NowPanel(this);
         nowPanel.setOnPick(i -> { if (bigTrend != null) { bigTrend.setMetric(i); bigAt = 0; styleBigChips(); } showTab(2); });
+        nowPanel.setOnHold(() -> { haptics.confirmed(this); showConstantPower(); });
         panelCard.addView(nowPanel, new LinearLayout.LayoutParams(-1, -2));
+        cpText = tv("", 12, MUTED, false);
+        cpText.setOnClickListener(v -> showConstantPower());
+        cpText.setVisibility(View.GONE);
+        panelCard.addView(cpText, lp(-1, -2, 0, 6, 0, 0));
         box.addView(panelCard, lp(-1, -2, 0, 0, 0, 10));
 
         LinearLayout chartCard = vbox();
@@ -705,7 +727,7 @@ public class MainActivity extends Activity {
         int cap = spec == null ? 0 : (int) Math.min(spec[2], Prefs.num(this, Prefs.MAX_AMPS));
         int min = spec == null ? 0 : spec[1], dpId = spec == null ? -1 : spec[0];
         boolean range = spec != null && cap >= min;
-        boolean known = spec != null && snapshot.fresh("113", now) && Double.isFinite(set);
+        boolean known = spec != null && (viaCloud || snapshot.fresh("113", now)) && Double.isFinite(set);
         if (homeCurrentDp != dpId || homeCurrentMax != cap || homeCurrentMin != min) {
             homeCurrentEdited = false;
             homeCurrentDragging = false;
@@ -740,7 +762,7 @@ public class MainActivity extends Activity {
         if (!homeCurrentCanApply) return;
         final int amps = homeCurrentMin + homeCurrentSlider.getProgress();
         final String dpId = String.valueOf(homeCurrentDp);
-        confirm("Задать " + amps + " А?", "Станция получит новый предел тока.", () -> {
+        confirm("Задать " + amps + " А?", (viaCloud ? CLOUD_NOTE : "Станция получит новый предел тока.") + constantPowerPauseNote(), () -> {
             homeCurrentEdited = false;
             if (isPreview()) { toast("Демонстрация: команда станции не отправлялась"); refreshHome(); return; }
             send("Ток " + amps + " А", dpId, amps);
@@ -822,6 +844,9 @@ public class MainActivity extends Activity {
         long age = reading.receivedAt == 0 ? Long.MAX_VALUE : Math.max(0, now - reading.receivedAt);
         boolean running = MonitorService.running, fresh = fresh(), hasReading = running && reading.receivedAt > 0;
         String state = observedState(now);
+        TelemetrySnapshot view = MonitorService.cloudView;
+        viaCloud = MonitorService.cloudControl(this) && Boolean.TRUE.equals(MonitorService.cloudOnline) && !view.values.isEmpty();
+        if (viaCloud) state = String.valueOf(view.values.get(Prefs.str(this, Prefs.DP_STATE)));
         String currentKey = Prefs.str(this, Prefs.DP_CURRENT);
         double amps = reading.number(currentKey, Prefs.num(this, Prefs.CURRENT_SCALE), now);
         double volts = reading.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
@@ -834,14 +859,18 @@ public class MainActivity extends Activity {
         if (fresh && maxTemp > 0 && temp > maxTemp) liveWarning = "Нагрев станции · " + metric(temp, " °C", 1);
         else if (fresh && highV > 0 && volts > highV) liveWarning = "Высокое напряжение · " + metric(volts, " В", 1);
         int[] spec = MonitorService.currentSpec();
-        double set = spec == null ? Double.NaN : reading.number(String.valueOf(spec[0]), 1, now);
+        double set = spec == null ? Double.NaN : viaCloud ? CloudControl.number(view.values.get(String.valueOf(spec[0])), 1)
+                : reading.number(String.valueOf(spec[0]), 1, now);
         double threshold = Prefs.num(this, Prefs.THRESHOLD);
-        boolean charging = fresh && Double.isFinite(amps) && amps >= threshold;
+        boolean charging = viaCloud ? "charing".equals(state) : fresh && Double.isFinite(amps) && amps >= threshold;
         boolean bad = "error".equals(state) || Double.isFinite(fault) && fault != 0;
-        boolean pending = MonitorService.lastCommand != null &&
-                (MonitorService.lastCommand.status == CommandResult.Status.QUEUED
-                || MonitorService.lastCommand.status == CommandResult.Status.SENT
-                || MonitorService.lastCommand.status == CommandResult.Status.ACKNOWLEDGED);
+        // Only the owner's own command in flight locks the controls: automatic steps («Постоянная мощность» every
+        // 15-60 s, the sag protection) must not hide the Stop button.
+        CommandResult inFlight = MonitorService.lastCommand;
+        boolean pending = inFlight != null && inFlight.userInitiated
+                && (inFlight.status == CommandResult.Status.QUEUED
+                || inFlight.status == CommandResult.Status.SENT
+                || inFlight.status == CommandResult.Status.ACKNOWLEDGED);
 
         int color = GREY;
         String title = "Мониторинг выключен", detail = "", link = "";
@@ -867,16 +896,27 @@ public class MainActivity extends Activity {
                     : !charging && Prefs.flag(this, Prefs.MANUAL_HOLD) ? "Автоматический запуск приостановлен." : "";
         }
         if (!bad && !liveWarning.isEmpty()) detail = liveWarning;
+        if (running && MonitorService.remote) {
+            link = "Tuya ↻ · " + cloudTimer(now);
+            if (!fresh && hasReading && reading.maxAge == CloudReader.MAX_AGE
+                    && MonitorService.lastStatus.startsWith("Tuya · ") && MonitorService.lastStatus.contains("замер ")) {
+                title = "Последний замер";
+                detail = MonitorService.lastStatus + ". Нажми Tuya для обновления.";
+                lost = false; color = GREY;
+                amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+            } else if (!fresh) { title = "Нет свежего замера"; detail = MonitorService.lastStatus; }
+            else if (!charging && !bad && state.isEmpty()) title = "Ток ниже порога";
+        }
         dot.setBackground(oval(color));
         if (glow != null) glow.setState(color == GREEN ? PULT_CYAN : color == RED ? 0xFFFF5A7A : color == AMBER ? 0xFFFFB36B : 0xFF4E7BFF);
         hTitle.setText(title);
-        connectionText.setText(fresh && MonitorService.observationOnly ? link + " · только чтение" : link);
-        connectionText.setClickable(running && MonitorService.observationOnly);
+        connectionText.setText(fresh && !MonitorService.remote && MonitorService.observationOnly ? link + " · только чтение" : link);
+        connectionText.setClickable(running && (MonitorService.observationOnly || MonitorService.remote));
         connectionText.setTextColor(fresh ? MUTED : color == GREY ? MUTED : color);
         hSub.setText(detail);
         hSub.setTextColor(bad ? RED : AMBER);
         hSub.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
-        if (hasReading && !fresh) {
+        if (hasReading && !fresh && !MonitorService.remote) {
             kw = rawValue(reading, "109", 10);
             amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
             volts = rawValue(reading, Prefs.str(this, Prefs.DP_VOLTAGE), 10);
@@ -885,7 +925,7 @@ public class MainActivity extends Activity {
         tempText.setText(Double.isFinite(temp) ? "станция " + metric(temp, " °C", 1) : "");
         tempText.setTextColor(fresh && maxTemp > 0 && temp > maxTemp ? AMBER : MUTED);
 
-        boolean session = running && !MonitorService.liveSource.isEmpty();
+        boolean session = running && !MonitorService.remote && !MonitorService.liveSource.isEmpty();
         double energy = session && MonitorService.liveEnergyKnown ? MonitorService.liveKwhTotal : Double.NaN;
         String duration = fresh && reading.fresh("120", now) ? String.valueOf(reading.values.get("120")) : "";
         String line = (duration.isEmpty() ? "" : duration.split(":").length >= 3 ? duration : duration + " ч") + (Double.isFinite(energy) ? (duration.isEmpty() ? "" : " · ") + metric(energy, " кВт·ч", 1) : "");
@@ -896,6 +936,7 @@ public class MainActivity extends Activity {
         nowPanel.update(hasReading ? amps : Double.NaN, set, capA > 0 ? capA : 32, hasReading ? volts : Double.NaN,
                 lowV, highV, hasReading ? kw : Double.NaN, fresh, lost,
                 lost ? "НЕТ СВЯЗИ · " + age / 1000 + " с" : "", threshold);
+        refreshConstantPower(running);
         refreshTrend();
 
         CommandResult command = MonitorService.lastCommand;
@@ -904,8 +945,8 @@ public class MainActivity extends Activity {
             hCommand.setText(command.label + " · " + command.detail);
             hCommand.setTextColor(command.status == CommandResult.Status.REJECTED || command.status == CommandResult.Status.UNKNOWN ? AMBER : MUTED);
         }
-        boolean controllable = fresh && "3.3".equals(MonitorService.protocol) && !pending && !MonitorService.observationOnly;
-        boolean operation = reading.values.containsKey("124");
+        boolean controllable = (fresh && "3.3".equals(MonitorService.protocol) || viaCloud) && !pending && !MonitorService.observationOnly;
+        boolean operation = (viaCloud ? view : reading).values.containsKey("124");
         homeAction.setText(!running ? "Включить мониторинг" : charging ? "Остановить зарядку"
                 : canStart(state) ? "Запустить зарядку" : "Диагностика");
         homeAction.setEnabled(!running || !charging && !canStart(state) || controllable && operation);
@@ -913,8 +954,8 @@ public class MainActivity extends Activity {
         homeAction.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33477082),
                 round(charging ? 0x1AFF7A9A : !running ? BLUE : PULT_CYAN, 26), null));
         homeAction.setTextColor(charging ? 0xFFFFB3C6 : BG);
-        if (hasReading && !Double.isFinite(amps)) amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
-        refreshHomeCurrent(hasReading ? amps : Double.NaN, set, fresh, fresh && reading.fresh(currentKey, now),
+        if (hasReading && !MonitorService.remote && !Double.isFinite(amps)) amps = rawValue(reading, currentKey, Prefs.num(this, Prefs.CURRENT_SCALE));
+        refreshHomeCurrent(hasReading ? amps : Double.NaN, set, fresh || viaCloud, fresh && reading.fresh(currentKey, now),
                 controllable, spec, now);
         silenceBtn.setVisibility(Sound.playing ? View.VISIBLE : View.GONE);
         toggleBtn.setVisibility(running ? View.VISIBLE : View.GONE);
@@ -1491,10 +1532,11 @@ public class MainActivity extends Activity {
         if (!MonitorService.running) { onToggle(); return; }
         long now = System.currentTimeMillis();
         double amps = MonitorService.telemetry.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), now);
-        boolean charging = fresh() && Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
-        if (fresh() && (charging || canStart(observedState(now)))) {
+        String state = viaCloud ? String.valueOf(MonitorService.cloudView.values.get(Prefs.str(this, Prefs.DP_STATE))) : observedState(now);
+        boolean charging = viaCloud ? "charing".equals(state) : fresh() && Double.isFinite(amps) && amps >= Prefs.num(this, Prefs.THRESHOLD);
+        if ((fresh() || viaCloud) && (charging || canStart(state))) {
             String label = charging ? "Остановить зарядку" : "Запустить зарядку";
-            confirm(label + "?", charging ? "Мониторинг продолжит следить за станцией." : "Станция сможет подать питание автомобилю.",
+            confirm(label + "?", viaCloud ? CLOUD_NOTE : charging ? "Мониторинг продолжит следить за станцией." : "Станция сможет подать питание автомобилю.",
                     () -> send(label, "124", charging ? "CloseCharging" : "OpenCharging"));
         } else { moreSub = 1; showTab(4); }
     }
@@ -1548,6 +1590,142 @@ public class MainActivity extends Activity {
         return num(input.getText().toString().replace(',', '.'), Double.NaN);
     }
 
+    // ------------------------------------------------------------------ «Постоянная мощность»
+
+    /** Line under the panel: "" while the mode is off; the service's decision while it runs. */
+    private String constantPowerLine(boolean running) {
+        if (!Prefs.flag(this, Prefs.CP_ON)) return "";
+        String head = ConstantPower.head(Prefs.num(this, Prefs.CP_KW));
+        if (!running) return head + " · мониторинг выключен";
+        String line = MonitorService.cpLine;
+        return line.isEmpty() ? head : line;
+    }
+
+    private int constantPowerColor(boolean running, String line) {
+        int level = running && !line.isEmpty() ? MonitorService.cpLevel : ConstantPower.QUIET;
+        return level == ConstantPower.WARN ? Pult.ROSE : level == ConstantPower.NORMAL ? PULT_AMBER : MUTED;
+    }
+
+    private void refreshConstantPower(boolean running) {
+        String line = constantPowerLine(running);
+        cpText.setText(line);
+        cpText.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+        cpText.setTextColor(constantPowerColor(running, line));
+        double target = Prefs.num(this, Prefs.CP_KW);
+        nowPanel.setTarget(line.isEmpty() || !(target > 0) ? Double.NaN : target,
+                running && MonitorService.cpLevel != ConstantPower.QUIET);
+    }
+
+    /** Appended to the confirmation of a current set by hand. */
+    private String constantPowerPauseNote() {
+        return Prefs.flag(this, Prefs.CP_ON) && !Prefs.flag(this, Prefs.CP_PAUSED)
+                ? "\n\nПостоянная мощность встанет на паузу; продолжить — удержанием цифры кВт на Пульте." : "";
+    }
+
+    /**
+     * Target power for «Постоянная мощность» (owner, 18.12.2026): opened by holding the kW figure on the Pult for 2 s.
+     * The slider runs in 0.1 kW from the station minimum to the line limit at the present voltage. The regulator itself
+     * is ConstantPower, run by MonitorService; nothing is sent from here.
+     */
+    private void showConstantPower() {
+        final boolean on = Prefs.flag(this, Prefs.CP_ON), paused = on && Prefs.flag(this, Prefs.CP_PAUSED);
+        final double saved = Prefs.num(this, Prefs.CP_KW);
+        int[] spec = MonitorService.currentSpec();
+        double limit = Prefs.get(this).contains(Prefs.MAX_AMPS) ? Prefs.num(this, Prefs.MAX_AMPS) : 0;
+        String problem = !(limit > 0)
+                ? "Сначала задайте допустимый ток вашей линии: «Ещё → Настройки → Безопасность управления». Режим повышает ток только до этого предела."
+                : spec == null ? "Номинал станции ещё не получен. Включите мониторинг и дождитесь связи со станцией по Wi-Fi."
+                : Math.min(spec[2], Math.floor(limit)) < spec[1]
+                ? "Предел линии " + (int) limit + " А ниже минимального тока станции " + spec[1] + " А." : "";
+        if (!problem.isEmpty()) {
+            AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("Постоянная мощность").setMessage(problem).setNegativeButton("Закрыть", null);
+            if (!(limit > 0)) b.setPositiveButton("Открыть настройки", (d, w) -> { moreSub = 2; showTab(4); });
+            if (on) b.setNeutralButton("Выключить режим", (d, w) -> setConstantPower(false, saved));
+            b.show();
+            return;
+        }
+        final int min = spec[1], cap = (int) Math.min(spec[2], Math.floor(limit));
+        long now = System.currentTimeMillis();
+        TelemetrySnapshot reading = MonitorService.telemetry;
+        double measured = MonitorService.cpVolts;
+        if (!Double.isFinite(measured)) measured = reading.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
+        final boolean assumed = !(measured > 50);
+        final double volts = assumed ? 230 : measured;
+        double kwNow = reading.number("109", 10, now);
+        double initial = saved > 0 ? saved : kwNow > 0 ? kwNow : volts * min / 1000;
+        int start = (int) Math.round(initial * 10);
+        // Tenths of a kW; a saved target outside today's range stays where it was.
+        final int from = Math.min((int) Math.ceil(volts * min / 100), start), to = Math.max((int) Math.floor(volts * cap / 100), start);
+
+        LinearLayout layout = vbox();
+        layout.setPadding(dp(20), dp(8), dp(20), dp(4));
+        final TextView value = tv("", 40, PULT_AMBER, false);
+        value.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        layout.addView(value);
+        final TextView hint = tv("", 13, MUTED, false);
+        layout.addView(hint, lp(-1, -2, 0, 4, 0, 8));
+        LinearLayout row = hbox();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        final SeekBar bar = new SeekBar(this);
+        bar.setMax(to - from);
+        bar.setProgress(start - from);
+        bar.setContentDescription("Цель мощности, киловатты");
+        bar.setProgressTintList(ColorStateList.valueOf(PULT_AMBER));
+        bar.setThumbTintList(ColorStateList.valueOf(0xFFFFF6E6));
+        final Runnable show = () -> {
+            double kw = (from + bar.getProgress()) / 10.0, need = kw * 1000 / volts;
+            value.setText(ConstantPower.one(kw) + " кВт");
+            String at = " при " + Math.round(volts) + " В" + (assumed ? " (сеть пока неизвестна)" : "");
+            hint.setText(need >= cap + ConstantPower.DEADBAND_A ? "больше предела: упор " + cap + " А" + at
+                    : need <= min - ConstantPower.DEADBAND_A ? "меньше минимума станции " + min + " А" + at
+                    : "≈ " + ConstantPower.amps(kw, volts, min, cap) + " А" + at);
+        };
+        Button minus = pill("−", CARD2, TXT);
+        minus.setMinWidth(0); minus.setMinimumWidth(0); minus.setPadding(0, 0, 0, 0);
+        minus.setContentDescription("Меньше на 0,1 кВт");
+        minus.setOnClickListener(v -> { bar.setProgress(bar.getProgress() - 1); haptics.tick(this); show.run(); });
+        row.addView(minus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        row.addView(bar, new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button plus = pill("+", CARD2, TXT);
+        plus.setMinWidth(0); plus.setMinimumWidth(0); plus.setPadding(0, 0, 0, 0);
+        plus.setContentDescription("Больше на 0,1 кВт");
+        plus.setOnClickListener(v -> { bar.setProgress(bar.getProgress() + 1); haptics.tick(this); show.run(); });
+        row.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        layout.addView(row);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) haptics.tick(MainActivity.this); show.run(); }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        String state = paused ? "Сейчас на паузе: ток задан вручную.\n\n" : "";
+        layout.addView(tv(state + "Ток меняется сам по 1 А, от " + min + " до " + cap + " А, не чаще раза в минуту. Только по домашнему Wi-Fi. Уступает защите от просадки; ниже "
+                + Math.round(Prefs.num(this, Prefs.SAG_V)) + " В ток не повышает. Ручная установка тока ставит режим на паузу.",
+                12, MUTED, false), lp(-1, -2, 0, 10, 0, 0));
+        show.run();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(layout);
+        AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Постоянная мощность").setView(scroll).setNegativeButton("Отмена", null)
+                .setPositiveButton(!on ? "Включить" : paused ? "Продолжить" : "Сохранить",
+                        (d, w) -> setConstantPower(true, (from + bar.getProgress()) / 10.0));
+        if (on) b.setNeutralButton("Выключить режим", (d, w) -> setConstantPower(false, saved));
+        b.show();
+    }
+
+    private void setConstantPower(boolean on, double kw) {
+        if (on && !(kw > 0)) return;
+        SharedPreferences.Editor edit = Prefs.get(this).edit()
+                .putString(Prefs.CP_ON, on ? "1" : "0").putString(Prefs.CP_PAUSED, "0");
+        if (on) edit.putString(Prefs.CP_KW, String.format(Locale.US, "%.1f", kw));
+        edit.apply();
+        History.event(System.currentTimeMillis(), "info",
+                on ? "Постоянная мощность: цель " + ConstantPower.one(kw) + " кВт" : "Постоянная мощность выключена", "", "{}");
+        haptics.confirmed(this);
+        if (tab == 0) refreshHome();
+        if (tab == 1) refreshControl();
+    }
+
     // ------------------------------------------------------------------ CONTROL
 
     private void buildControl(FrameLayout content) {
@@ -1582,10 +1760,10 @@ public class MainActivity extends Activity {
                 if (spec == null) { toast("Тип зарядки не определён"); return; }
                 final int amps = spec[1] + curBar.getProgress();
                 final String dpId = String.valueOf(spec[0]);
-                int curSet = (int) num(str(parse(MonitorService.lastDps), dpId), -1);
+                int curSet = (int) num(str(viaCloud ? MonitorService.cloudView.json() : parse(MonitorService.lastDps), dpId), -1);
                 String warn = amps > curSet && curSet > 0 ? "\n\nВы увеличиваете ток: убедитесь, что проводка и автомат рассчитаны на " + amps + " А." : "";
-                confirm("Установить ток " + amps + " А?", "Зарядка изменит ток прямо сейчас. Предел приложения: "
-                        + (int) Prefs.num(MainActivity.this, Prefs.MAX_AMPS) + " А (меняется в Настройках)." + warn, new Runnable() {
+                confirm("Установить ток " + amps + " А?", (viaCloud ? CLOUD_NOTE + "\n\n" : "") + "Зарядка изменит ток прямо сейчас. Предел приложения: "
+                        + (int) Prefs.num(MainActivity.this, Prefs.MAX_AMPS) + " А (меняется в Настройках)." + warn + constantPowerPauseNote(), new Runnable() {
                     @Override public void run() {
                         send("Ток " + amps + " А", dpId, Integer.valueOf(amps));
                         curDirty = false;
@@ -1611,14 +1789,14 @@ public class MainActivity extends Activity {
         stopBtn = pill("■  Остановить зарядку", RED, 0xFFFFFFFF);
         startBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                confirm("Запустить зарядку?", "Зарядка начнёт отдавать ток машине.", new Runnable() {
+                confirm("Запустить зарядку?", viaCloud ? CLOUD_NOTE : "Зарядка начнёт отдавать ток машине.", new Runnable() {
                     @Override public void run() { send("Запуск зарядки", "124", "OpenCharging"); }
                 });
             }
         });
         stopBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                confirm("Остановить зарядку?", "Будет отправлена команда остановки. Мониторинг продолжит наблюдение.", new Runnable() {
+                confirm("Остановить зарядку?", viaCloud ? CLOUD_NOTE : "Будет отправлена команда остановки. Мониторинг продолжит наблюдение.", new Runnable() {
                     @Override public void run() { send("Остановка зарядки", "124", "CloseCharging"); }
                 });
             }
@@ -1713,6 +1891,17 @@ public class MainActivity extends Activity {
         field(s1, "Ток при просадке, А", Prefs.SAG_A, InputType.TYPE_CLASS_NUMBER);
         s1.addView(saveButton(), lp(-1, dp(44), 0, 8, 0, 0));
 
+        LinearLayout sp = card(box);
+        sp.addView(tv("⚡ Постоянная мощность", 15, TXT, true));
+        sp.addView(tv("Держит заданные кВт: при просадке сети повышает ток, при росте напряжения снижает, по 1 А и только до предела линии. "
+                + "Только по домашнему Wi-Fi; уступает защите от просадки. На Пульте: удерживайте цифру кВт 2 секунды.", 12, MUTED, false),
+                lp(-1, -2, 0, 4, 0, 0));
+        cpScenario = tv("", 13, MUTED, false);
+        sp.addView(cpScenario, lp(-1, -2, 0, 8, 0, 0));
+        Button cpSetup = pill("Настроить", CARD2, BLUE);
+        cpSetup.setOnClickListener(v -> showConstantPower());
+        sp.addView(cpSetup, lp(-1, dp(44), 0, 8, 0, 0));
+
         LinearLayout s2 = card(box);
         s2.addView(tv("🔋 Остановка по энергии или проценту", 15, TXT, true));
         s2.addView(tv("Останавливает зарядку, когда отдано заданное количество кВт·ч или оценка достигла целевого процента.", 12, MUTED, false), lp(-1, -2, 0, 4, 0, 0));
@@ -1729,7 +1918,9 @@ public class MainActivity extends Activity {
     }
 
     private void refreshControl() {
-        boolean ok = fresh() && "3.3".equals(MonitorService.protocol) && !MonitorService.observationOnly;
+        viaCloud = MonitorService.cloudControl(this) && Boolean.TRUE.equals(MonitorService.cloudOnline)
+                && !MonitorService.cloudView.values.isEmpty();
+        boolean ok = (fresh() && "3.3".equals(MonitorService.protocol) || viaCloud) && !MonitorService.observationOnly;
         String status = Prefs.flag(this, Prefs.MANUAL_HOLD) ? "Автозапуск приостановлен до подтверждённого ручного запуска." : "";
         if (Prefs.flag(this, Prefs.SCHED_ON)) {
             status += (status.isEmpty() ? "" : " ") + "Окно " + Prefs.str(this, Prefs.SCHED_START) + "–"
@@ -1740,15 +1931,20 @@ public class MainActivity extends Activity {
         }
         scenarioStatus.setText(status);
         scenarioStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        String cp = constantPowerLine(MonitorService.running);
+        cpScenario.setText(cp.isEmpty() ? "Выключено" : cp);
+        cpScenario.setTextColor(constantPowerColor(MonitorService.running, cp));
         ctlStatus.setText(MonitorService.observationOnly ? "Только наблюдение. Для управления перезапустите мониторинг обычной кнопкой."
                 : !MonitorService.running ? "Мониторинг выключен: включите его на главной вкладке, чтобы управлять зарядкой."
+                : viaCloud ? "Управление через облако Tuya: ток, запуск и остановка. Таймеры и RFID — только по домашнему Wi-Fi."
+                : MonitorService.remote ? "Через облако только наблюдение. Включите «Управление через облако» в настройках Tuya."
                 : !MonitorService.connected ? "Нет связи с зарядкой: команды недоступны."
                 : !"3.3".equals(MonitorService.protocol) ? "Управление проверено только для протокола 3.3 (сейчас " + MonitorService.protocol + ")."
                 : "✅ Связь есть. Каждая команда проверяется по ответу зарядки и записывается в журнал.");
         ctlStatus.setTextColor(ok ? GREEN : YELLOW);
         for (View v : ctlViews) { v.setEnabled(ok); v.setAlpha(ok ? 1f : 0.45f); }
 
-        JSONObject d = parse(MonitorService.lastDps);
+        JSONObject d = viaCloud ? MonitorService.cloudView.json() : parse(MonitorService.lastDps);
         int[] spec = MonitorService.currentSpec();
         if (spec != null) {
             int cap = (int) Math.max(spec[1], Math.min(spec[2], Prefs.num(this, Prefs.MAX_AMPS)));
@@ -2703,6 +2899,48 @@ public class MainActivity extends Activity {
         field(c1, "Local key (16 символов)", Prefs.KEY, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         field(c1, "Версия протокола (auto / 3.3 / 3.4 / 3.5)", Prefs.VERSION, InputType.TYPE_CLASS_TEXT);
 
+        LinearLayout cloud = card(box);
+        cloud.addView(tv("Интернет · Tuya", 16, TXT, true));
+        cloud.addView(tv("Без локальной связи проверяем Tuya при открытии и раз в 30 минут. Уведомления приходят только о пропаже и появлении света, остальное пишется в журнал. Для обновления нажмите Tuya на пульте. При падении тока повторим проверку через 10 с. Команды и сценарии доступны только локально.", 13, MUTED, false));
+        flagSwitch(cloud, "Резерв через интернет", CloudSettings.ON);
+        flagSwitch(cloud, "Западная Европа (выкл. — Центральная)", CloudSettings.WEST);
+        flagSwitch(cloud, "Управление через облако", CloudSettings.CONTROL);
+        cloud.addView(tv("Вне дома: ток, запуск и остановка через Tuya, только вручную и после подтверждения на экране. "
+                + "Нужно право управления в проекте Tuya (аккаунт приложения привязан с правом управления). "
+                + "Автоматические сценарии через облако не работают.", 12, MUTED, false));
+        EditText client = field(cloud, "Access ID проекта", CloudSettings.ID, InputType.TYPE_CLASS_TEXT);
+        EditText password = field(cloud, "Access Secret · пусто — сохранить прежний", CloudSettings.SECRET,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setText("");
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        Button check = pill("Проверить облако", YELLOW, 0xFF111111);
+        TextView test = tv("Один запрос показаний без запуска мониторинга", 13, MUTED, false);
+        cloud.addView(check);
+        cloud.addView(test);
+        check.setOnClickListener(v -> {
+            String id = client.getText().toString().trim(), secret = password.getText().toString().trim();
+            String device = fields.get(Prefs.DEV_ID).getText().toString().trim();
+            String dp = fields.get(Prefs.DP_CURRENT).getText().toString().trim();
+            boolean west = Prefs.flag(this, CloudSettings.WEST);
+            check.setEnabled(false);
+            test.setText("Запрашиваю показания…");
+            new Thread(() -> {
+                String result;
+                try {
+                    CloudReader reader = new CloudReader(id, secret.isEmpty() ? CloudSettings.decrypt(this) : secret, device, west);
+                    TelemetrySnapshot data = reader.read(dp);
+                    long age = (System.currentTimeMillis() - data.receivedAt) / 1000;
+                    result = "Tuya ответила · DP " + dp + " = " + data.values.get(dp) + " · " + age + " с назад"
+                            + (age >= 60 ? " · устарело" : "");
+                } catch (CloudReader.Failure e) { result = e.getMessage(); }
+                catch (Exception e) { result = "Проверьте интернет, ключи, регион и Device ID"; }
+                String message = result;
+                runOnUiThread(() -> { test.setText(message); check.setEnabled(true); });
+            }, "TuyaTest").start();
+        });
+        cloud.addView(saveButton());
+
         if (soundHolder != null) box.addView(soundHolder);
         LinearLayout c2 = card(box);
         c2.addView(tv("Оповещения", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
@@ -2802,6 +3040,17 @@ public class MainActivity extends Activity {
             }
         });
         box.addView(clear, lp(-1, dp(48), 0, 0, 0, 10));
+
+        LinearLayout c7 = card(box);
+        c7.addView(tv("Обновление приложения", 16, TXT, true), lp(-1, -2, 0, 0, 0, 6));
+        c7.addView(tv("Установлена сборка " + Updater.installedVersion(this) + ". При открытии приложение не чаще раза в 6 часов "
+                + "проверяет релиз на GitHub. Ставится только сборка, подписанная тем же ключом, и Android всегда спрашивает подтверждение.",
+                12, MUTED, false));
+        Button update = pill("Проверить обновление", CARD2, TXT);
+        TextView updateStatus = tv(Updater.lastCheckText(this), 13, MUTED, false);
+        update.setOnClickListener(v -> Updater.checkNow(this, updateStatus));
+        c7.addView(update, lp(-1, dp(46), 0, 10, 0, 0));
+        c7.addView(updateStatus, lp(-1, -2, 0, 8, 0, 0));
         box.addView(tv("github.com/FARTOFALOS/charging", 12, MUTED, false));
     }
 
@@ -2817,9 +3066,20 @@ public class MainActivity extends Activity {
 
     private boolean save() {
         SharedPreferences.Editor edit = Prefs.get(this).edit();
+        EditText cloudSecret = fields.get(CloudSettings.SECRET);
+        if (cloudSecret != null && Prefs.flag(this, CloudSettings.ON)
+                && (fields.get(CloudSettings.ID).getText().toString().trim().isEmpty()
+                || (cloudSecret.getText().toString().trim().isEmpty() && Prefs.str(this, CloudSettings.SECRET).isEmpty()))) {
+            toast("Заполните Access ID и Access Secret или отключите резерв Tuya"); return false;
+        }
         for (Map.Entry<String, EditText> entry : fields.entrySet()) {
             String key = entry.getKey(), value = entry.getValue().getText().toString();
             if (!key.equals(Prefs.KEY) && !key.equals(Prefs.TG_TOKEN)) value = value.trim();
+            if (key.equals(CloudSettings.SECRET)) {
+                if (value.isEmpty()) continue;
+                try { value = CloudSettings.encrypt(value); }
+                catch (Exception e) { toast("Не удалось защитить Access Secret"); return false; }
+            }
             if (key.equals(Prefs.MAX_AMPS) && !value.isEmpty()) {
                 double limit = num(value.replace(',', '.'), Double.NaN);
                 if (!Double.isFinite(limit) || limit < 1 || limit > 80 || limit != Math.floor(limit)) {
@@ -2836,6 +3096,7 @@ public class MainActivity extends Activity {
             edit.putString(key, value);
         }
         edit.apply();
+        if (cloudSecret != null) cloudSecret.setText("");
         return true;
     }
 
@@ -3064,7 +3325,7 @@ public class MainActivity extends Activity {
     private EditText field(LinearLayout parent, String label, String prefKey, int type) {
         parent.addView(tv(label, 12, MUTED, false), lp(-1, -2, 0, 8, 0, 2));
         EditText e = new EditText(this);
-        e.setText(Prefs.str(this, prefKey));
+        if (!CloudSettings.SECRET.equals(prefKey)) e.setText(Prefs.str(this, prefKey));
         e.setSingleLine(true);   // must come before setInputType: it would otherwise drop the password masking
         e.setInputType(type);
         e.setTextColor(TXT);

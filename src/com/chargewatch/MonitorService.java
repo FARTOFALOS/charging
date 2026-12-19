@@ -20,6 +20,8 @@ import org.json.JSONObject;
 import java.net.SocketTimeoutException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.HashSet;
@@ -62,8 +64,26 @@ public class MonitorService extends Service implements Runnable {
 
     public static volatile boolean running;
     public static volatile boolean connected;
+    static volatile boolean remote;
+    private CloudReader cloud;
+    private long lastCloudSample;
+    private final CloudSchedule cloudSchedule = new CloudSchedule();
+    static void refreshRemote() {
+        MonitorService service = owner;
+        if (remote && service != null) service.cloudSchedule.refresh();
+    }
+    private final CurrentDrop remoteDrop = new CurrentDrop(DROP_CONFIRM_MS, CloudReader.MAX_AGE);
+    static final String POWER_WATCH = "power_watch";
+    private PowerWatch power;
+    /** Last charging state the station reported (LAN or cloud), for "was it charging when the power went". */
+    private volatile String stationState = "";
+    private long powerSavedAt;
+    /** Confirmation poll after the first "offline": a short modem blip is not an outage. */
+    static final long OFFLINE_CONFIRM_MS = 240000;
     static volatile boolean offlineAfterLow;
     static volatile boolean observationOnly;
+    /** Wall times of the last cloud poll and of the next scheduled one, for the timer on the screen. */
+    static volatile long cloudPolledAt, cloudNextAt;
     public static volatile String protocol = "";
     public static volatile String lastStatus = "Остановлен";
     public static volatile String lastDps = "";
@@ -78,6 +98,10 @@ public class MonitorService extends Service implements Runnable {
     static volatile String liveSessionId = "";
     static volatile TelemetrySnapshot telemetry = new TelemetrySnapshot(0, new TreeMap<String,Object>(), new TreeMap<String,Long>());
     static volatile CommandResult lastCommand;
+    /** «Постоянная мощность» for the screen: its status line ("" while the mode is off), colour level, filtered voltage. */
+    static volatile String cpLine = "";
+    static volatile int cpLevel;
+    static volatile double cpVolts = Double.NaN;
     private static volatile MonitorService owner;
 
     // ------------------------------------------------------------------ control commands (queued by the screen / automations)
@@ -99,13 +123,15 @@ public class MonitorService extends Service implements Runnable {
     }
     private static final ConcurrentLinkedQueue<Cmd> cmdQueue = new ConcurrentLinkedQueue<>();
     static int[] currentSpec() {
-        return ChargerCapabilities.currentSpec(String.valueOf(telemetry.values.get("113")));
+        TelemetrySnapshot t = remote && cloudView.values.containsKey("113") ? cloudView : telemetry;
+        return ChargerCapabilities.currentSpec(String.valueOf(t.values.get("113")));
     }
     static String command(Context c, String label, String dp, Object value) {
         return enqueue(c, label, dp, value, false);
     }
     private static String validate(Context c, String dp, Object value, boolean automatic) {
         long now = System.currentTimeMillis(); TelemetrySnapshot t = telemetry;
+        if (remote) return cloudRefusal(c, dp, value, automatic);
         if (observationOnly) return "Включён режим только наблюдения.";
         if (!running || !connected || !t.isFresh(now)) return "Нет свежих данных — команда не отправлена.";
         if (!"3.3".equals(protocol)) return "Запись разрешена только для протокола 3.3.";
@@ -141,6 +167,7 @@ public class MonitorService extends Service implements Runnable {
         return null;
     }
     private static synchronized String enqueue(Context c, String label, String dp, Object value, boolean automatic) {
+        if (remote) return enqueueCloud(c, label, dp, value, automatic);
         String error = validate(c, dp, value, automatic); if (error != null) return error;
         MonitorService service = owner;
         if (service == null || !service.active) return "Мониторинг останавливается.";
@@ -155,15 +182,187 @@ public class MonitorService extends Service implements Runnable {
                 }
                 if ("124".equals(dp) && "CloseCharging".equals(value))
                     Prefs.get(c).edit().putString(Prefs.MANUAL_HOLD, "1").apply();
-                if (specDp(dp)) service.manualCurrentChanged = true;
+                if (specDp(dp)) { service.manualCurrentChanged = true; pauseConstantPower(c); }
             }
             cmdQueue.add(cmd);
-            lastCommand = new CommandResult(cmd.id, label, CommandResult.Status.QUEUED, "Ожидает отправки");
+            lastCommand = new CommandResult(cmd.id, label, CommandResult.Status.QUEUED, "Ожидает отправки", !automatic);
             return null;
         } catch (Exception e) { return "Некорректная команда: " + e.getMessage(); }
     }
     private static boolean specDp(String dp) {
         return dp.equals("114") || dp.equals("115") || dp.equals("116") || dp.equals("117") || dp.equals("126");
+    }
+
+    /** A current set by hand pauses «Постоянная мощность» until the owner resumes it (hold the kW figure on the Pult). */
+    private static void pauseConstantPower(Context c) {
+        if (!Prefs.flag(c, Prefs.CP_ON) || Prefs.flag(c, Prefs.CP_PAUSED)) return;
+        Prefs.get(c).edit().putString(Prefs.CP_PAUSED, "1").apply();
+        History.event(System.currentTimeMillis(), "info", "Постоянная мощность на паузе: ток задан вручную", "", "{}");
+    }
+
+    // ------------------------------------------------------------------ manual commands through Tuya Cloud (away from home)
+
+    /** A manual command the owner confirmed on the screen while the LAN is unavailable. One at a time. */
+    static final class CloudCmd {
+        final String id = UUID.randomUUID().toString(), label, dp;
+        final Object value;
+        final long queued = SystemClock.elapsedRealtime();
+        CloudCmd(String label, String dp, Object value) { this.label = label; this.dp = dp; this.value = value; }
+    }
+    private static final java.util.concurrent.atomic.AtomicReference<CloudCmd> cloudCmd = new java.util.concurrent.atomic.AtomicReference<>();
+    /** The station as the last cloud poll showed it (any age): which buttons the screen offers. Commands re-read it first. */
+    static volatile TelemetrySnapshot cloudView = new TelemetrySnapshot(0, new TreeMap<String,Object>(), new TreeMap<String,Long>());
+    static volatile Boolean cloudOnline;
+
+    /** «Управление через облако» is on and the monitor is away from the LAN. */
+    static boolean cloudControl(Context c) {
+        return running && remote && !observationOnly && Prefs.flag(c, CloudSettings.CONTROL);
+    }
+
+    /** Why a command may not be queued for the cloud, or null. The full check runs on a fresh read before sending. */
+    private static String cloudRefusal(Context c, String dp, Object value, boolean automatic) {
+        if (automatic) return "Через Tuya автоматические команды не отправляются.";
+        if (!Prefs.flag(c, CloudSettings.CONTROL))
+            return "Через Tuya доступно только наблюдение. Включите «Управление через облако» в настройках Tuya.";
+        if (observationOnly) return "Включён режим только наблюдения.";
+        if (!running) return "Мониторинг выключен.";
+        if ("124".equals(dp)) {
+            if (!"OpenCharging".equals(value) && !"CloseCharging".equals(value)) return "Неизвестная операция.";
+            return null;
+        }
+        if (specDp(dp)) {
+            if (!(value instanceof Integer)) return "Ток: целое число ампер.";
+            if (!Prefs.get(c).contains(Prefs.MAX_AMPS) || Prefs.num(c, Prefs.MAX_AMPS) <= 0)
+                return "Сначала задайте допустимый ток вашей линии в настройках.";
+            return null;
+        }
+        return "Через облако доступны только ток, запуск и остановка. Таймеры и RFID — по домашнему Wi-Fi.";
+    }
+
+    private static synchronized String enqueueCloud(Context c, String label, String dp, Object value, boolean automatic) {
+        String error = cloudRefusal(c, dp, value, automatic);
+        if (error != null) return error;
+        MonitorService service = owner;
+        if (service == null || !service.active || service.cloud == null) return "Облако Tuya не настроено.";
+        CloudCmd cmd = new CloudCmd(label, dp, value);
+        if (!cloudCmd.compareAndSet(null, cmd)) return "Дождитесь завершения предыдущей команды через облако.";
+        if ("124".equals(dp) && "CloseCharging".equals(value))
+            Prefs.get(c).edit().putString(Prefs.MANUAL_HOLD, "1").apply();
+        if (specDp(dp)) pauseConstantPower(c);
+        lastCommand = new CommandResult(cmd.id, label, CommandResult.Status.QUEUED, "Ожидает отправки через облако Tuya", true);
+        return null;
+    }
+
+    private void cloudResult(CloudCmd cmd, CommandResult.Status status, String detail) {
+        lastCommand = new CommandResult(cmd.id, cmd.label, status, detail, true);
+        if (status != CommandResult.Status.QUEUED)
+            History.event(System.currentTimeMillis(), "cmd", cmd.label + " · Tuya", detail, "{}");
+    }
+
+    /**
+     * Sends one queued cloud command from the worker thread: a fresh poll first (online, properties, codes), the same
+     * limits as on the LAN, then one write per step and read-backs until the station itself reports the result.
+     * Nothing is ever re-sent by itself: an unanswered write is reported as unknown.
+     */
+    private void runCloudCommand(CloudCmd cmd) {
+        String current = Prefs.str(this, Prefs.DP_CURRENT), stateDp = Prefs.str(this, Prefs.DP_STATE),
+                faultDp = Prefs.str(this, Prefs.DP_FAULT);
+        double scale = Prefs.num(this, Prefs.CURRENT_SCALE), threshold = Prefs.num(this, Prefs.THRESHOLD);
+        if (SystemClock.elapsedRealtime() - cmd.queued > CloudControl.QUEUE_MS) {
+            cloudResult(cmd, CommandResult.Status.REJECTED, "Команда ждала дольше минуты — не отправлена. Повторите.");
+            return;
+        }
+        cloudResult(cmd, CommandResult.Status.QUEUED, "Проверяю станцию через облако…");
+        CloudReader.Reading r;
+        try { r = cloud.poll(current); }
+        catch (CloudReader.Failure f) { cloudResult(cmd, CommandResult.Status.REJECTED, CloudControl.errorText(f.code)); return; }
+        catch (Exception e) { cloudResult(cmd, CommandResult.Status.REJECTED, CloudControl.NOT_SENT); return; }
+        cloudSchedule.polled(SystemClock.elapsedRealtime());
+        cloudPolledAt = System.currentTimeMillis();
+        cloudOnline = r.online;
+        if (r.data != null) cloudView = r.data;
+        String refused = CloudControl.offlineRefusal(r.online, r.data);
+        if (refused != null) { cloudResult(cmd, CommandResult.Status.REJECTED, refused); return; }
+        TelemetrySnapshot t = r.data;
+        String code = r.codes.get(cmd.dp);
+        if (code == null) {
+            cloudResult(cmd, CommandResult.Status.REJECTED, "Tuya не сообщила код свойства DP " + cmd.dp + " — команда не отправлена.");
+            return;
+        }
+        CloudControl.Kind kind = CloudControl.kind(cmd.dp, cmd.value);
+        Object[] writes;
+        if (kind == CloudControl.Kind.VALUE) {
+            int[] spec = ChargerCapabilities.currentSpec(String.valueOf(t.values.get("113")));
+            double cap = Prefs.num(this, Prefs.MAX_AMPS);
+            int target = (Integer) cmd.value;
+            if (spec == null || !cmd.dp.equals(String.valueOf(spec[0]))) {
+                cloudResult(cmd, CommandResult.Status.REJECTED, "Номинал станции не подтверждён — команда не отправлена."); return;
+            }
+            if (!ChargerCapabilities.validCurrent(spec, cap, target)) {
+                cloudResult(cmd, CommandResult.Status.REJECTED, "Ток вне диапазона станции и предела линии."); return;
+            }
+            double from = CloudControl.number(t.values.get(cmd.dp), 1);
+            int[] steps = CloudControl.steps(Double.isFinite(from) ? (int) from : 0, target,
+                    CloudControl.charging(t, stateDp, current, scale, threshold), spec[1], (int) Math.min(spec[2], cap));
+            if (steps == null) { cloudResult(cmd, CommandResult.Status.REJECTED, "Текущая уставка тока неизвестна — команда не отправлена."); return; }
+            if (steps.length == 0) { cloudResult(cmd, CommandResult.Status.CONFIRMED, "На станции уже " + target + " А"); return; }
+            writes = new Object[steps.length];
+            for (int i = 0; i < steps.length; i++) writes[i] = steps[i];
+        } else {
+            if (kind == CloudControl.Kind.START) {
+                String state = String.valueOf(t.values.get(stateDp));
+                if (!("connect".equals(state) || "wait_charing".equals(state) || "finish".equals(state))) {
+                    cloudResult(cmd, CommandResult.Status.REJECTED, "Станция сейчас не готова к запуску (" + stateLabel(state) + ")."); return;
+                }
+                double fault = CloudControl.number(t.values.get(faultDp), 1);
+                if (!(fault == 0)) { cloudResult(cmd, CommandResult.Status.REJECTED, "Станция сообщает неисправность или её нет в ответе."); return; }
+                int[] spec = ChargerCapabilities.currentSpec(String.valueOf(t.values.get("113")));
+                double set = spec == null ? Double.NaN : CloudControl.number(t.values.get(String.valueOf(spec[0])), 1);
+                if (!ChargerCapabilities.validCurrent(spec, Prefs.num(this, Prefs.MAX_AMPS), set)) {
+                    cloudResult(cmd, CommandResult.Status.REJECTED, "Установленный ток не соответствует пределу линии."); return;
+                }
+            } else if (!CloudControl.charging(t, stateDp, current, scale, threshold)
+                    && CloudControl.notCharging(t, stateDp, current, scale, threshold)) {
+                cloudResult(cmd, CommandResult.Status.CONFIRMED, "Станция и так не заряжает"); return;
+            }
+            writes = new Object[] {cmd.value};
+        }
+        TelemetrySnapshot before = t;
+        for (int i = 0; i < writes.length; i++) {
+            if (!alive()) return;
+            Object value = writes[i];
+            String step = writes.length > 1 ? " (шаг " + (i + 1) + " из " + writes.length + ": " + value + " А)" : "";
+            long sentAt = System.currentTimeMillis();
+            try { cloud.issue(code, value); }
+            catch (CloudReader.Failure f) { cloudResult(cmd, CommandResult.Status.REJECTED, CloudControl.errorText(f.code) + step); return; }
+            catch (CloudReader.NotSent e) { cloudResult(cmd, CommandResult.Status.REJECTED, CloudControl.NOT_SENT + step); return; }
+            catch (Exception e) { cloudResult(cmd, CommandResult.Status.UNKNOWN, CloudControl.NO_ANSWER + step); return; }
+            cloudResult(cmd, CommandResult.Status.SENT, "Облако приняло команду, жду ответа станции" + step);
+            CloudControl.Verdict verdict = CloudControl.Verdict.PENDING;
+            for (long at : CloudControl.VERIFY_AT) {
+                while (alive() && System.currentTimeMillis() < sentAt + at) sleep(500);
+                if (!alive()) return;
+                try {
+                    TelemetrySnapshot after = cloud.shadow(current).data;
+                    if (after == null) continue;
+                    cloudView = after;
+                    verdict = CloudControl.verify(kind, cmd.dp, value, before, after, sentAt, stateDp, current, scale, threshold);
+                    if (verdict == CloudControl.Verdict.CONFIRMED) { before = after; break; }
+                } catch (Exception ignored) { }
+            }
+            if (verdict != CloudControl.Verdict.CONFIRMED) {
+                cloudResult(cmd, CommandResult.Status.UNKNOWN, "Станция не подтвердила команду за 45 с" + step
+                        + ". Повторно не отправляю — проверьте показания.");
+                return;
+            }
+            if (i + 1 < writes.length) {
+                cloudResult(cmd, CommandResult.Status.ACKNOWLEDGED, "Станция приняла " + value + " А, снижаю дальше по 1 А");
+                while (alive() && System.currentTimeMillis() < sentAt + CloudControl.STEP_MS) sleep(500);
+            }
+        }
+        cloudResult(cmd, CommandResult.Status.CONFIRMED, kind == CloudControl.Kind.START ? "Станция сообщила: идёт зарядка"
+                : kind == CloudControl.Kind.STOP ? "Станция сообщила: зарядка остановлена"
+                : "Станция сообщила: " + writes[writes.length - 1] + " А");
     }
 
     // ------------------------------------------------------------------ state
@@ -218,6 +417,11 @@ public class MonitorService extends Service implements Runnable {
     private long sagSince = 0, okSince = 0;
     private int sagRestoreA = 0;
     private boolean limitDone;
+    // «Постоянная мощность»: the regulator, its command in flight, and whether a limit stop is due.
+    private final ConstantPower constantPower = new ConstantPower();
+    private String cpCommandId = "";
+    private int cpCommandAmps;
+    private boolean stopDue;
     private String lastKeySet = "";
 
     // Bit labels of the charger's "fault" DP (from the device model).
@@ -274,7 +478,7 @@ public class MonitorService extends Service implements Runnable {
             if (intent != null) preferences.edit().putBoolean("monitor_requested", true)
                     .putBoolean("observe_only", ACTION_OBSERVE.equals(intent.getAction())).apply();
             observationOnly = preferences.getBoolean("observe_only", false);
-            active = true; owner = this; running = true; connected = false;
+            active = true; owner = this; remote = false; running = true; connected = false;
             liveSource = ""; liveSessionId = ""; liveEnergyKnown = false;
             lastFrameAt = 0; lastDps = ""; lastCommand = null; offlineAfterLow = false;
             monitorStartedAt = System.currentTimeMillis();
@@ -300,7 +504,11 @@ public class MonitorService extends Service implements Runnable {
             try { worker.join(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
         checkpoint(); History.flush(); Sound.stop();
-        if (owner == this) { running = false; connected = false; owner = null; cmdQueue.clear(); lastStatus = "Остановлен"; }
+        savePower();
+        if (owner == this) {
+            running = false; connected = false; remote = false; owner = null; cmdQueue.clear(); lastStatus = "Остановлен";
+            cpLine = ""; cpLevel = 0; cpVolts = Double.NaN;
+        }
         worker = null;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         super.onDestroy();
@@ -314,10 +522,24 @@ public class MonitorService extends Service implements Runnable {
         String ip = p.getString(Prefs.IP, "").trim(), devId = p.getString(Prefs.DEV_ID, "").trim();
         String key = p.getString(Prefs.KEY, ""), version = p.getString(Prefs.VERSION, "auto").trim();
         long lastOk = SystemClock.elapsedRealtime(), lastScan = 0;
-        boolean offlineAlerted = false; restoreSession();
+        boolean offlineAlerted = false, cloudAlerted = false; restoreSession();
+        String powerRaw = p.getString(POWER_WATCH, "");
+        power = PowerWatch.load(powerRaw);
+        if (!powerRaw.isEmpty()) {
+            // A journal that does not parse would be replaced by an empty one on the next save; keep a copy.
+            try { new JSONObject(powerRaw); }
+            catch (Exception e) { p.edit().putString(POWER_WATCH + "_bad", powerRaw).apply(); }
+        }
+        if (Prefs.flag(this, CloudSettings.ON)) {
+            try {
+                cloud = new CloudReader(Prefs.str(this, CloudSettings.ID), CloudSettings.decrypt(this),
+                        devId, Prefs.flag(this, CloudSettings.WEST));
+            } catch (Exception e) { setStatus("Tuya не настроена · работаю локально"); }
+        }
         while (alive()) {
             TuyaClient c = null;
             try {
+                if (cloud != null && !hasWifiInterface()) throw new java.io.IOException("Нет локального Wi-Fi");
                 if (version.isEmpty() || "auto".equals(version)) {
                     setStatus("Определяю версию протокола…");
                     String v = TuyaClient.detectVersion(ip, devId, key, 4000);
@@ -325,7 +547,8 @@ public class MonitorService extends Service implements Runnable {
                     if (v == null) throw new java.io.IOException("станция не ответила");
                     version = v; p.edit().putString(Prefs.VERSION, v).apply();
                 }
-                protocol = version; c = new TuyaClient(ip, devId, key, version); activeClient = c;
+                if (!remote) protocol = version;
+                c = new TuyaClient(ip, devId, key, version); activeClient = c;
                 c.connect(5000); if (!alive()) break; c.setReadTimeout(1000);
                 dps.clear(); observedAt.clear();
                 long nextQuery = 0, connectionStarted = SystemClock.elapsedRealtime();
@@ -365,11 +588,22 @@ public class MonitorService extends Service implements Runnable {
                             }
                         }
                         if (f.text != null && f.cmd != TuyaClient.CONTROL) {
-                            if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
+                            if (!remote && !offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
                                 reportLinkLost(lastOk);
                                 offlineAlerted = true;
                             }
                             if (handleStatus(f.text)) {
+                                protocol = version;
+                                if (remote) {
+                                    cloudSchedule.local();
+                                    CloudCmd waiting = cloudCmd.getAndSet(null);
+                                    if (waiting != null) cloudResult(waiting, CommandResult.Status.REJECTED,
+                                            "Связь по Wi-Fi вернулась до отправки через облако — повторите команду.");
+                                }
+                                remote = false;
+                                remoteDrop.clear();
+                                stationState = String.valueOf(telemetry.values.get(Prefs.str(this, Prefs.DP_STATE)));
+                                powerObserved(System.currentTimeMillis(), true, Collections.<Long>emptyList(), false, "");
                                 lastOk = SystemClock.elapsedRealtime();
                                 if (offlineAlerted) { info("Связь со станцией восстановлена", "Connection restored"); offlineAlerted = false; }
                             }
@@ -385,15 +619,78 @@ public class MonitorService extends Service implements Runnable {
                 for (Cmd cmd : verifying) result(cmd, CommandResult.Status.UNKNOWN, "Связь прервана; результат неизвестен");
                 verifying.clear(); Cmd pending;
                 while ((pending = cmdQueue.poll()) != null) result(pending, CommandResult.Status.REJECTED, "Отменена при разрыве связи");
-                checkpoint(); setStatus("Нет связи: " + e.getMessage());
-                if (!offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
+                if (c != null) { c.close(); c = null; activeClient = null; }
+                checkpoint();
+                if (cloud != null && alive()) {
+                    protocol = "cloud";
+                    if (remote && lastCloudSample > 0 && telemetry.receivedAt == lastCloudSample && !offlineAlerted)
+                        connected = true;
+                    if (!remote) {
+                        TelemetrySnapshot previous = telemetry;
+                        long wall = System.currentTimeMillis();
+                        if (previous.receivedAt > 0 && wall - previous.receivedAt < CloudReader.MAX_AGE) remoteDrop.measure(previous.receivedAt,
+                                previous.number(Prefs.str(this, Prefs.DP_CURRENT), Prefs.num(this, Prefs.CURRENT_SCALE), previous.receivedAt),
+                                Prefs.num(this, Prefs.THRESHOLD));
+                        // Lost the LAN while charging, still on home Wi-Fi: most likely a power cut at home.
+                        // Alarm now, as without the cloud; Tuya would only notice in 2-4 minutes.
+                        // The home gateway answering proves the phone is still at home: the modem runs on its battery.
+                        if (!offlineAlerted && (wasCharging || "charing".equals(stationState)) && homeGatewayAnswers()) {
+                            reportLinkLost(lastOk);
+                            offlineAlerted = true;
+                        }
+                        seedCloudEvents(previous);
+                        remote = true;
+                        savePower();
+                        setStatus("Tuya · запрашиваю показания…");
+                        cloudSchedule.refresh();
+                        currentDrop.clear();
+                    }
+                    long retryLan = SystemClock.elapsedRealtime() + SCAN_EVERY_MS;
+                    do {
+                        CloudCmd pendingCloud = cloudCmd.get();
+                        if (pendingCloud != null) {
+                            try { runCloudCommand(pendingCloud); }
+                            catch (Exception unexpected) { cloudResult(pendingCloud, CommandResult.Status.UNKNOWN, CloudControl.NO_ANSWER); }
+                            finally { cloudCmd.compareAndSet(pendingCloud, null); }
+                            if (!alive()) break;
+                        }
+                        long tick = SystemClock.elapsedRealtime();
+                        if (cloudSchedule.begin(tick)) {
+                            cloudPolledAt = System.currentTimeMillis();
+                            boolean valid = pollCloud();
+                            if (!alive()) break;
+                            boolean missing = cloudSchedule.result(SystemClock.elapsedRealtime(), valid);
+                            if (valid) {
+                                lastOk = SystemClock.elapsedRealtime() - Math.max(0, System.currentTimeMillis() - lastCloudSample);
+                                // Separate from the LAN alarm: Tuya still says "online" for minutes after a cut.
+                                if (cloudAlerted) info("Данные Tuya снова поступают", null);
+                                cloudAlerted = false;
+                            } else if (missing && !cloudAlerted) {
+                                connected = false;
+                                String text = "Две проверки подряд без ответа Tuya. Состояние станции и света неизвестно."
+                                        + " Проверю снова через 30 минут.";
+                                if ("charing".equals(stationState)) alert("Облако Tuya: нет ответа во время зарядки", text, "Cloud not answering");
+                                else notice("Облако Tuya: нет ответа", text);
+                                setStatus("Tuya · нет ответа две проверки подряд · состояние света неизвестно");
+                                cloudAlerted = true;
+                            }
+                        }
+                        cloudNextAt = System.currentTimeMillis() + Math.max(0, cloudSchedule.next() - SystemClock.elapsedRealtime());
+                        scheduleTick(System.currentTimeMillis());
+                        sleep(1000);
+                    } while (alive() && (SystemClock.elapsedRealtime() < retryLan || !hasWifiInterface()));
+                    if (!alive()) break;
+                    connected = false;
+                } else setStatus("Нет связи: " + e.getMessage());
+                if (cloud == null && !offlineAlerted && SystemClock.elapsedRealtime() - lastOk >= OFFLINE_MS) {
                     reportLinkLost(lastOk);
                     offlineAlerted = true;
                 }
                 scheduleTick(System.currentTimeMillis());
-                if (SystemClock.elapsedRealtime() - lastScan >= SCAN_EVERY_MS) {
-                    lastScan = SystemClock.elapsedRealtime(); setStatus("Ищу станцию в локальной сети…");
-                    String hit = Discovery.find(devId, key, version); if (!alive()) break;
+                if (SystemClock.elapsedRealtime() - lastScan >= (cloud == null || lastScan == 0 ? SCAN_EVERY_MS : 120000)
+                        && (cloud == null || hasWifiInterface())) {
+                    lastScan = SystemClock.elapsedRealtime(); if (!remote) setStatus("Ищу станцию в локальной сети…");
+                    String hit = Discovery.find(devId, key, version, cloud != null); if (!alive()) break;
                     if (hit != null) { String[] parts = hit.split("\\|"); ip = parts[0]; version = parts[1];
                         p.edit().putString(Prefs.IP, ip).putString(Prefs.VERSION, version).apply(); }
                 }
@@ -418,6 +715,267 @@ public class MonitorService extends Service implements Runnable {
             String[] p = String.valueOf(o).split(":");
             return (Long.parseLong(p[0]) * 3600 + Long.parseLong(p[1]) * 60 + Long.parseLong(p[2])) * 1000L;
         } catch (Exception e) { return -1; }
+    }
+
+    private boolean hasWifiInterface() {
+        try {
+            for (java.net.NetworkInterface n : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (n.isUp() && n.getName().matches("(swlan|wlan|ap).*") && n.getInetAddresses().hasMoreElements()) return true;
+            }
+        } catch (Exception ignored) { return true; }
+        return false;
+    }
+
+    /**
+     * One cloud poll. Returns true when Tuya answered with something usable: the station's online flag, or a
+     * new current reading. An idle station whose current has not changed is normal, not missing data.
+     */
+    private boolean pollCloud() {
+        String current = Prefs.str(this, Prefs.DP_CURRENT);
+        try {
+            CloudReader.Reading reading = cloud.poll(current);
+            if (!alive()) return false;
+            long now = System.currentTimeMillis();
+            if (Boolean.FALSE.equals(reading.online)) {
+                cloudOnline = false;
+                connected = false;
+                powerObserved(now, false, Collections.<Long>emptyList(), true, "");
+                if (power != null && power.state == -2) {
+                    // Any poll (screen open, restart) may have replaced the confirmation time: set it again.
+                    long left = Math.max(CloudSchedule.QUICK, power.suspectAt + OFFLINE_CONFIRM_MS - now);
+                    cloudSchedule.delay(SystemClock.elapsedRealtime(), left);
+                    setStatus("Tuya · станция не в сети · проверю повторно через " + Math.max(1, Math.round(left / 60000.0)) + " мин");
+                } else if (power != null && power.current != null) {
+                    if (power.overdue(now)) notice("Света нет дольше обычного", power.overdueText(now));
+                    setStatus("Tuya · станция не в сети с ~" + PowerWatch.hm(power.current.lostTo, now) + " · вероятно, нет света");
+                }
+                return true;
+            }
+            TelemetrySnapshot data = reading.data;
+            cloudOnline = reading.online;
+            if (data != null && !data.values.isEmpty()) cloudView = data;
+            Object state = data.values.get(Prefs.str(this, Prefs.DP_STATE));
+            // Power first: a state change caused by the cut belongs in "Свет вернулся", not in a second alarm.
+            if (reading.online != null)
+                powerObserved(now, true, data.observedAt.values(), true, state == null ? "" : stateLabel(String.valueOf(state)));
+            cloudEvents(data, now);
+            if (state != null) stationState = String.valueOf(state);
+            long at = data.receivedAt;
+            double amps = data.number(current, Prefs.num(this, Prefs.CURRENT_SCALE), now);
+            if (!Double.isFinite(amps) || amps < 0 || at <= lastGoodWall || at < lastCloudSample) {
+                Long lastAt = data.observedAt.get(current);
+                setStatus("Tuya · станция в сети · ток без изменений"
+                        + (lastAt != null ? " с " + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(lastAt)) : ""));
+                return true;
+            }
+            telemetry = data;
+            lastDps = data.json().toString();
+            lastFrameAt = at;
+            connected = true;
+            setStatus(String.format(Locale.US, "Tuya · %.1f А · замер %s · только чтение", amps,
+                    new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date(at))));
+            if (at > lastCloudSample) {
+                lastCloudSample = at;
+                double volts = data.number(Prefs.str(this, Prefs.DP_VOLTAGE), 10, now);
+                History.sample(at, volts, amps);
+                JSONObject fresh = new JSONObject();
+                for (String dp : data.values.keySet()) if (data.fresh(dp, now)) fresh.put(dp, data.values.get(dp));
+                History.recordTelemetry(at, fresh, "tuya-cloud");
+                History.maintain(this, now);
+                CurrentDrop.Event event = remoteDrop.measure(at, amps, Prefs.num(this, Prefs.THRESHOLD));
+                if (event == CurrentDrop.Event.FIRST_LOW) {
+                    cloudSchedule.confirm(SystemClock.elapsedRealtime());
+                    info("Tuya · ток ниже порога, проверяю повторно", null);
+                }
+                if (event == CurrentDrop.Event.LOW_WITH_REPLIES)
+                    alert("Tuya · ток ниже порога", "Два разных замера ниже порога после зарядки.", "Current dropped", fresh);
+            }
+            return true;
+        } catch (Exception e) {
+            if (alive()) setStatus("Tuya · " + (e instanceof CloudReader.Failure ? e.getMessage() : "ошибка чтения"));
+            if (e instanceof CloudReader.Failure && e.getMessage().contains(String.valueOf(CloudReader.TRIAL_EXPIRED))) {
+                SharedPreferences p = Prefs.get(this);
+                long now = System.currentTimeMillis();
+                if (now - p.getLong("cloud_expired_alert", 0) > 86400000L) {
+                    p.edit().putLong("cloud_expired_alert", now).apply();
+                    alert("Tuya: закончился пробный период облака", "Tuya отвечает кодом " + CloudReader.TRIAL_EXPIRED
+                            + ". Слежение за светом через облако остановлено. Продлите пробный период IoT Core на platform.tuya.com.",
+                            "Tuya cloud trial expired", new JSONObject());
+                }
+                setStatus("Tuya · закончился пробный период облака · свет не отслеживается");
+            }
+            return false;
+        }
+    }
+
+    /** Ignore station reports older than this on first start, so an old fault does not alarm. */
+    static final long CLOUD_EVENT_HORIZON = 6 * 3600000L;
+
+    /**
+     * At the LAN -> cloud switch, mark what the LAN already showed as seen, so the first cloud poll
+     * does not alarm again about a state or fault the owner was already told about.
+     */
+    private void seedCloudEvents(TelemetrySnapshot lan) {
+        SharedPreferences p = Prefs.get(this);
+        String stateKey = Prefs.str(this, Prefs.DP_STATE), fault = Prefs.str(this, Prefs.DP_FAULT);
+        SharedPreferences.Editor e = p.edit();
+        if (lastGoodWall > 0) {
+            e.putLong("cloud_state_" + stateKey, Math.max(p.getLong("cloud_state_" + stateKey, 0), lastGoodWall));
+            e.putLong("cloud_fault_at", Math.max(p.getLong("cloud_fault_at", 0), lastGoodWall));
+        }
+        Object state = lan.values.get(stateKey), bits = lan.values.get(fault);
+        if (state != null) { e.putString("cloud_state_val", String.valueOf(state)); stationState = String.valueOf(state); }
+        if (bits != null) e.putString("cloud_fault_val", String.valueOf(bits));
+        e.apply();
+    }
+
+    /**
+     * State changes, the error state and faults from the cloud, judged by each report's own time (polls are
+     * minutes apart) and alarmed only when the value changed, so an old report never alarms twice.
+     */
+    private void cloudEvents(TelemetrySnapshot data, long now) {
+        SharedPreferences p = Prefs.get(this);
+        String stateKey = Prefs.str(this, Prefs.DP_STATE);
+        Long stateAt = data.observedAt.get(stateKey);
+        long stateSeen = p.getLong("cloud_state_" + stateKey, 0);
+        if (stateAt != null && stateAt > stateSeen) {
+            String state = String.valueOf(data.values.get(stateKey)), before = p.getString("cloud_state_val", "");
+            String label = stateLabel(state);
+            String when = "Время статуса станции " + new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(stateAt));
+            boolean recent = stateAt >= now - CLOUD_EVENT_HORIZON, changed = !state.equals(before);
+            PowerWatch.Outage last = power == null || power.log.isEmpty() ? null : power.log.get(power.log.size() - 1);
+            boolean afterCut = last != null && stateAt >= last.lostTo - PowerWatch.TUYA_OFFLINE_MAX
+                    && stateAt <= last.backTo + 15 * 60000L;
+            String errorState = Prefs.str(this, Prefs.STATE_ERROR);
+            boolean error = recent && changed && (CloudReader.newProblem(data, stateKey, stateSeen, now - CLOUD_EVENT_HORIZON, "error")
+                    || (!errorState.trim().isEmpty() && CloudReader.newProblem(data, stateKey, stateSeen, now - CLOUD_EVENT_HORIZON, errorState)));
+            if (error) alert("Tuya · станция сообщила об ошибке", when, "Charger error", data.json());
+            else if (recent && !afterCut && "charing".equals(before) && !"charing".equals(state)) {
+                // The cloud current-drop check needs two fresh current samples, which a 10-minute poll rarely
+                // gets; the state change is what shows that charging stopped.
+                if ("connect".equals(state) || "wait_charing".equals(state) || "wait_rfid".equals(state))
+                    alert("Tuya · зарядка остановилась", "Станция: " + label + ". " + when, "Charging stopped", data.json());
+                else notice("Tuya · зарядка закончилась", "Станция: " + label + ". " + when);
+            } else History.event(now, "info", "Tuya · " + label, when, "{}");
+            p.edit().putLong("cloud_state_" + stateKey, stateAt).putString("cloud_state_val", state).apply();
+        }
+        String fault = Prefs.str(this, Prefs.DP_FAULT);
+        Long faultAt = data.observedAt.get(fault);
+        long faultSeen = p.getLong("cloud_fault_at", 0);
+        if (faultAt != null && faultAt > faultSeen) {
+            Object bits = data.values.get(fault);
+            boolean changed = !String.valueOf(bits).equals(p.getString("cloud_fault_val", "0"));
+            if (changed && CloudReader.newProblem(data, fault, faultSeen, now - CLOUD_EVENT_HORIZON, null)) {
+                alert("Tuya · неисправность", (bits instanceof Number ? faultNames(((Number) bits).intValue()) : String.valueOf(bits))
+                        + " · " + new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(faultAt)),
+                        "Charger fault", data.json());
+            }
+            p.edit().putLong("cloud_fault_at", faultAt).putString("cloud_fault_val", String.valueOf(bits)).apply();
+        }
+    }
+
+    private void savePower() {
+        if (power == null) return;
+        String json = power.save();
+        if (json.isEmpty()) return;  // never overwrite the journal with nothing
+        powerSavedAt = System.currentTimeMillis();
+        Prefs.get(this).edit().putString(POWER_WATCH, json).apply();
+    }
+
+    static String stateLabel(String state) {
+        return "charing".equals(state) ? "Зарядка" : "finish".equals(state) ? "Завершена"
+                : "no_connet".equals(state) ? "Автомобиль отключён" : "connect".equals(state) ? "Автомобиль подключён"
+                : "wait_charing".equals(state) ? "Ожидание зарядки" : "error".equals(state) ? "Ошибка" : state;
+    }
+
+    /**
+     * True when the phone is on Wi-Fi and that network's gateway (the Huawei modem) answers on port 80.
+     * A refused connection is an answer too. Hotspot interfaces are not a Wi-Fi network of the phone.
+     */
+    private boolean homeGatewayAnswers() {
+        try {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                android.net.LinkProperties lp = cm.getLinkProperties(n);
+                if (caps == null || lp == null || !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                for (android.net.RouteInfo r : lp.getRoutes()) {
+                    if (!r.isDefaultRoute() || r.getGateway() == null || !(r.getGateway() instanceof java.net.Inet4Address)) continue;
+                    try (java.net.Socket socket = n.getSocketFactory().createSocket()) {
+                        socket.connect(new java.net.InetSocketAddress(r.getGateway(), 80), 1500);
+                        return true;
+                    } catch (java.net.ConnectException refused) {
+                        return true;
+                    } catch (Exception ignored) { }
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    /** Feed the power-outage tracker and tell the owner when the power goes off or comes back. */
+    private PowerWatch.Event powerObserved(long now, boolean online, Collection<Long> reports, boolean fromCloud, String afterBoot) {
+        if (power == null) return PowerWatch.Event.NONE;
+        boolean charging = "charing".equals(stationState);
+        PowerWatch.Event e = power.update(now, online, reports, fromCloud);
+        if (e == PowerWatch.Event.NONE || e == PowerWatch.Event.SUSPECT) {
+            if (fromCloud || now - powerSavedAt >= 60000) savePower();
+            return e;
+        }
+        if (e == PowerWatch.Event.BACK && cloud != null) {
+            PowerWatch.Outage o = power.log.get(power.log.size() - 1);
+            try {
+                power.refine(o, cloud.powerLog(Math.max(o.lostFrom, o.lostTo - 6 * 3600000L) - 60000, now));
+            } catch (Exception ignored) { } // the log is a refinement only
+        }
+        savePower();
+        powerMessage = true;
+        try {
+        if (e == PowerWatch.Event.LOST) {
+            String text = power.lostText(now);
+            if (charging) alert("Нет света · зарядка прервана", text, "Power lost", new JSONObject());
+            else notice("Нет света", text);
+            stationState = "";  // the station is down: it is not charging any more
+        } else {
+            String text = power.backText(now);
+            if (!afterBoot.isEmpty()) text += " Станция сейчас: " + afterBoot + ".";
+            notice("Свет вернулся", text);
+        }
+        } finally { powerMessage = false; }
+        return e;
+    }
+
+    /** True while the power-cut tracker reports "Нет света" or "Свет вернулся". */
+    private boolean powerMessage;
+
+    /**
+     * Away from home (cloud mode) the owner wants to hear only that the power went off or came back.
+     * Everything else goes to the journal and the status line, without a notification, sound or Telegram.
+     */
+    private boolean journalOnly(String kind, String title, String text, String evidence) {
+        if (!remote || powerMessage) return false;
+        Log.i(TAG, "JOURNAL " + title + " | " + text);
+        lastEvent = time() + "  " + title;
+        History.event(System.currentTimeMillis(), kind, title, text == null ? "" : text, evidence);
+        return true;
+    }
+
+    /** A quiet notification with text, in the journal and in Telegram, without sound. */
+    private void notice(String title, String text) {
+        if (journalOnly("info", title, text, "{}")) return;
+        Log.i(TAG, "NOTICE " + title + " | " + text);
+        lastEvent = time() + "  " + title;
+        History.event(System.currentTimeMillis(), "info", title, text, "{}");
+        Notification n = new Notification.Builder(this, CH_STATUS)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(openApp())
+                .build();
+        getSystemService(NotificationManager.class).notify(alertId++, n);
+        Telegram.send(this, title + "\n" + text);
     }
 
     private synchronized boolean handleStatus(String json) throws Exception {
@@ -462,6 +1020,7 @@ public class MonitorService extends Service implements Runnable {
         String dpFault = Prefs.str(this, Prefs.DP_FAULT).trim();
 
         if (d.has(dpV) || d.has(dpCur)) History.sample(tNow, d.has(dpV) ? volts : Double.NaN, d.has(dpCur) ? amps : Double.NaN);
+        if (d.has(dpV) && Double.isFinite(volts)) constantPower.voltage(SystemClock.elapsedRealtime(), volts);
         History.recordTelemetry(tNow, d, "station");
         long prior = lastGoodWall == 0 && restoredSession ? sObservedTo : lastGoodWall;
         if (prior > 0 && tNow - prior >= OFFLINE_MS) {
@@ -822,6 +1381,7 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void runAutomations(long now, double volts, double amps, double kwh) {
+        stopDue = false;
         double threshold = Prefs.num(this, Prefs.THRESHOLD);
         boolean charging = Double.isFinite(amps) && amps >= threshold;
         if (manualCurrentChanged) {
@@ -843,6 +1403,7 @@ public class MonitorService extends Service implements Runnable {
         boolean targetReached = Prefs.flag(this, Prefs.AUTO_PCT) && target > 0 && target <= 100
                 && estimatePercent(this, kwh) >= target;
         if (energyReached || targetReached) {
+            stopDue = true;
             if (!limitDone && !hasPendingOperation() && SystemClock.elapsedRealtime() - automationAttemptAt > VERIFY_MS) {
                 automationAttemptAt = SystemClock.elapsedRealtime();
                 String label = energyReached ? "Остановка по лимиту энергии" : "Остановка по оценке заряда";
@@ -896,6 +1457,78 @@ public class MonitorService extends Service implements Runnable {
         restoringSag = restore;
     }
 
+    /**
+     * «Постоянная мощность» (ConstantPower; owner, 18.12.2026): one decision per pass of the worker loop. A step goes
+     * through enqueue() and validate() like the sag protection's, over the LAN only; it yields to that protection, to
+     * any manual command and to the limit stop. Nothing here may stop the worker.
+     */
+    private void constantPowerTick() {
+        try {
+            long wall = System.currentTimeMillis(), tick = SystemClock.elapsedRealtime();
+            ConstantPower.Input in = new ConstantPower.Input();
+            in.on = Prefs.flag(this, Prefs.CP_ON);
+            in.targetKw = Prefs.num(this, Prefs.CP_KW);
+            in.paused = Prefs.flag(this, Prefs.CP_PAUSED);
+            if (Prefs.get(this).contains(Prefs.MAX_AMPS) && Prefs.num(this, Prefs.MAX_AMPS) > 0)
+                in.lineLimit = Prefs.num(this, Prefs.MAX_AMPS);
+            in.remote = remote;
+            in.observeOnly = observationOnly;
+            in.control = running && connected && !remote && "3.3".equals(protocol);
+            int[] spec = currentSpec();
+            TelemetrySnapshot t = telemetry;
+            String dpV = Prefs.str(this, Prefs.DP_VOLTAGE).trim(), dpCur = Prefs.str(this, Prefs.DP_CURRENT).trim(),
+                    dpState = Prefs.str(this, Prefs.DP_STATE).trim();
+            if (spec != null) {
+                String dpSet = String.valueOf(spec[0]);
+                in.min = spec[1]; in.max = spec[2];
+                in.fresh = t.isFresh(wall) && t.fresh(dpV, wall) && t.fresh(dpCur, wall) && t.fresh(dpState, wall)
+                        && t.fresh("113", wall) && t.fresh(dpSet, wall);
+                double set = t.number(dpSet, 1, wall);
+                if (Double.isFinite(set) && set == Math.floor(set)) in.set = (int) set;
+            }
+            in.amps = t.number(dpCur, Prefs.num(this, Prefs.CURRENT_SCALE), wall);
+            in.charging = "charing".equals(String.valueOf(t.values.get(dpState))) && in.amps >= Prefs.num(this, Prefs.THRESHOLD);
+            in.manualHold = Prefs.flag(this, Prefs.MANUAL_HOLD);
+            in.limitReached = stopDue;
+            in.fault = faultBits != 0 || errorActive;
+            // Counting or dropping (sagSince), holding or restoring (sagActive). Not sagCommandId: a queued sag command that a
+            // manual start or stop removed never gets a result, and its id would hold this mode for good.
+            in.sag = Prefs.flag(this, Prefs.AUTO_SAG) && (sagActive || sagSince != 0);
+            in.sagV = Prefs.num(this, Prefs.SAG_V);
+            in.busy = hasPendingOperation() || tick < manualPriorityUntil;
+            in.schedule = scheduleNear(wall);
+            ConstantPower.Decision d = constantPower.decide(tick, in);
+            cpVolts = constantPower.volts();
+            cpLevel = d.level;
+            cpLine = d.text;
+            if (d.amps < 0 || spec == null) return;
+            String label = "Постоянная мощность: " + d.amps + " А";
+            String error = enqueue(this, label, String.valueOf(spec[0]), d.amps, true);
+            if (error != null) {
+                constantPower.failed(tick, d.amps);
+                note(label + " · не отправлена: " + error);
+                return;
+            }
+            constantPower.sent(tick);
+            CommandResult queued = lastCommand;
+            if (queued != null && label.equals(queued.label)) { cpCommandId = queued.id; cpCommandAmps = d.amps; }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "constant power", e);
+        }
+    }
+
+    /**
+     * A scheduled start or stop falls in this minute or the next. scheduleTick() skips its minute when any command is
+     * in flight, so «Постоянная мощность» keeps the queue free around it.
+     */
+    private boolean scheduleNear(long now) {
+        if (!Prefs.flag(this, Prefs.SCHED_ON)) return false;
+        java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(this));
+        int minute = t.getHour() * 60 + t.getMinute();
+        int start = ChargeLogic.minutes(Prefs.str(this, Prefs.SCHED_START)), stop = ChargeLogic.minutes(Prefs.str(this, Prefs.SCHED_STOP));
+        return start >= 0 && (start - minute + 1440) % 1440 <= 1 || stop >= 0 && (stop - minute + 1440) % 1440 <= 1;
+    }
+
     private boolean plannedWait(long now) {
         if (!Prefs.flag(this, Prefs.SCHED_ON)) return false;
         java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(this));
@@ -904,6 +1537,7 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void scheduleTick(long now) {
+        if (alive()) constantPowerTick();
         if (!alive() || observationOnly) return;
         long minute = now / 60000;
         if (lastScheduleTick == minute) return;
@@ -926,7 +1560,7 @@ public class MonitorService extends Service implements Runnable {
             if (day.equals(prefs.getString(key, ""))) continue; // also handles repeated local hour at DST
             prefs.edit().putString(key, day).apply();
             String label = open ? "Расписание: запуск" : "Расписание: остановка";
-            if (slot < minute || !connected || !telemetry.isFresh(now)) {
+            if (remote || slot < minute || !connected || !telemetry.isFresh(now)) {
                 info(label + " пропущен — мониторинг или связь были недоступны", null);
                 continue;
             }
@@ -1034,6 +1668,11 @@ public class MonitorService extends Service implements Runnable {
         }
         if (cmd.automatic && cmd.label.startsWith("Остановка по") &&
                 (status == CommandResult.Status.REJECTED || status == CommandResult.Status.UNKNOWN)) limitDone = true;
+        if (cmd.id.equals(cpCommandId) && (status == CommandResult.Status.REJECTED
+                || status == CommandResult.Status.UNKNOWN || status == CommandResult.Status.CONFIRMED)) {
+            if (status != CommandResult.Status.CONFIRMED) constantPower.failed(SystemClock.elapsedRealtime(), cpCommandAmps);
+            cpCommandId = "";
+        }
     }
 
     // ------------------------------------------------------------------ notifications
@@ -1097,6 +1736,7 @@ public class MonitorService extends Service implements Runnable {
     }
 
     private void alert(String title, String text, String phrase, JSONObject evidence) {
+        if (journalOnly("alert", title, text, evidence.toString())) return;
         Log.w(TAG, "ALERT " + title + " | " + text);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "alert", title, text, evidence.toString());
@@ -1121,6 +1761,7 @@ public class MonitorService extends Service implements Runnable {
 
     /** A normal event: quiet notification; spoken in voice mode only (phrase == null means never spoken or forwarded). */
     private void info(String title, String phrase) {
+        if (journalOnly("info", title, "", new JSONObject(dps).toString())) return;
         Log.i(TAG, "EVENT " + title);
         lastEvent = time() + "  " + title;
         History.event(System.currentTimeMillis(), "info", title, "", new JSONObject(dps).toString());

@@ -21,6 +21,8 @@ if ($Preview) {
     $xml = $xml.Replace('package="com.chargewatch"', 'package="com.chargewatch.preview"')
     $xml = $xml.Replace('android:name=".MainActivity"', 'android:name="com.chargewatch.MainActivity"')
     $xml = $xml.Replace('android:name=".MonitorService"', 'android:name="com.chargewatch.MonitorService"')
+    # the two packages may be installed side by side, so their update providers need different authorities
+    $xml = $xml.Replace('android:authorities="com.chargewatch.updates"', 'android:authorities="com.chargewatch.preview.updates"')
     $xml = $xml.Replace('android:allowBackup="false"', 'android:allowBackup="false" android:debuggable="true"')
     $xml = $xml.Replace('android:label="Tesla Cat"', 'android:label="Tesla Cat · Preview"')
     $xml = $xml.Replace('<uses-permission android:name="android.permission.INTERNET" />', '')
@@ -30,7 +32,10 @@ if ($Preview) {
 }
 & "$BT\aapt2.exe" compile --dir "$P\res" -o "$W\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
-& "$BT\aapt2.exe" link --manifest $manifest -I $AJ -o "$W\base.apk" "$W\res.zip"
+# versionCode: $env:VERSION_CODE, like tools/build.sh (default 1). Android refuses a lower one over release build-N,
+# so set N itself to reinstall over it; a higher value blocks every release numbered below it.
+$versionCode = if ($env:VERSION_CODE) { $env:VERSION_CODE } else { '1' }
+& "$BT\aapt2.exe" link --manifest $manifest -I $AJ --version-code $versionCode --replace-version -o "$W\base.apk" "$W\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 failed' }
 
 # 2. compile Java
