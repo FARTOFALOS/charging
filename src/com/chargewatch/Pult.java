@@ -203,6 +203,13 @@ final class Pult {
                 drawColumn(c, i, x, cw, top, instTop, instBottom, ri, rp);
                 x += cw + gap;
             }
+            if (targetActive && Double.isFinite(targetKw)) {
+                // «Постоянная мощность» is regulating (owner 18.12): an amber frame round the kW instrument, slowly blinking.
+                float pulse = .35f + .65f * (float) (0.5 + 0.5 * Math.sin(SystemClock.uptimeMillis() / 1600.0 * 2 * Math.PI));
+                p.setShader(null); p.setPathEffect(null); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * d);
+                p.setColor(alpha(AMBER, pulse));
+                c.drawRoundRect(new android.graphics.RectF(colLeft[2] - 8 * d, 1 * d, Math.min(colRight[2] + 8 * d, getWidth() - 1.5f * d), getHeight() - 1 * d), 12 * d, 12 * d, p);
+            }
             if (lost && !lostText.isEmpty()) {
                 t.setColor(ROSE); t.setTextSize(10 * d); t.setFakeBoldText(true); t.setLetterSpacing(.12f); t.setTextAlign(Paint.Align.RIGHT);
                 c.drawText(lostText, W, 10 * d, t);
@@ -215,7 +222,7 @@ final class Pult {
                 p.setColor(alpha(AMBER, .25f)); c.drawLine(colLeft[2], hy, colRight[2], hy, p);
                 p.setColor(AMBER); c.drawLine(colLeft[2], hy, colLeft[2] + progress * (colRight[2] - colLeft[2]), hy, p);
             }
-            if ((live || holdStart != 0) && isShown()) postInvalidateOnAnimation();
+            if ((live || holdStart != 0 || targetActive) && isShown()) postInvalidateOnAnimation();
         }
 
         private void drawColumn(Canvas c, int i, float x, float cw, float top, float y0, float y1, double ri, double rp) {

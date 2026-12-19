@@ -193,11 +193,14 @@ public class MonitorService extends Service implements Runnable {
         return dp.equals("114") || dp.equals("115") || dp.equals("116") || dp.equals("117") || dp.equals("126");
     }
 
-    /** A current set by hand pauses «Постоянная мощность» until the owner resumes it (hold the kW figure on the Pult). */
+    /**
+     * A current set by hand no longer pauses «Постоянная мощность» (owner 18.12: one system, the owner may give the car more
+     * headroom and the mode still holds the kW). The manual command keeps its priority window (manualPriorityUntil); after it
+     * the regulator corrects the setpoint if the car's current leaves the dead band. Kept as a hook for the History note.
+     */
     private static void pauseConstantPower(Context c) {
         if (!Prefs.flag(c, Prefs.CP_ON) || Prefs.flag(c, Prefs.CP_PAUSED)) return;
-        Prefs.get(c).edit().putString(Prefs.CP_PAUSED, "1").apply();
-        History.event(System.currentTimeMillis(), "info", "Постоянная мощность на паузе: ток задан вручную", "", "{}");
+        History.event(System.currentTimeMillis(), "info", "Ток задан вручную; Постоянная мощность продолжает держать цель", "", "{}");
     }
 
     // ------------------------------------------------------------------ manual commands through Tuya Cloud (away from home)
@@ -360,6 +363,8 @@ public class MonitorService extends Service implements Runnable {
                 while (alive() && System.currentTimeMillis() < sentAt + CloudControl.STEP_MS) sleep(500);
             }
         }
+        // A confirmed manual start releases the hold of a manual stop, as checkVerification() does for the LAN path.
+        if (kind == CloudControl.Kind.START) Prefs.get(this).edit().putString(Prefs.MANUAL_HOLD, "0").apply();
         cloudResult(cmd, CommandResult.Status.CONFIRMED, kind == CloudControl.Kind.START ? "Станция сообщила: идёт зарядка"
                 : kind == CloudControl.Kind.STOP ? "Станция сообщила: зарядка остановлена"
                 : "Станция сообщила: " + writes[writes.length - 1] + " А");
@@ -419,6 +424,10 @@ public class MonitorService extends Service implements Runnable {
     private boolean limitDone;
     // «Постоянная мощность»: the regulator, its command in flight, and whether a limit stop is due.
     private final ConstantPower constantPower = new ConstantPower();
+    private final Taper taper = new Taper();
+    /** Car-side limit log (owner 18.12): voltage before the charge, the last current, to see at which sag the car cuts to ~14 A. */
+    private double carIdleVolts = Double.NaN, carLastAmps = Double.NaN;
+    private int carLastSet = -1;
     private String cpCommandId = "";
     private int cpCommandAmps;
     private boolean stopDue;
@@ -592,9 +601,18 @@ public class MonitorService extends Service implements Runnable {
                                 reportLinkLost(lastOk);
                                 offlineAlerted = true;
                             }
-                            if (handleStatus(f.text)) {
-                                protocol = version;
-                                if (remote) {
+                            // A LAN frame runs the automations inside handleStatus(): they must go through the LAN queue,
+                            // not the cloud one (which refuses automatic commands and would end the limit stop for the session).
+                            // validate() wants protocol 3.3 for a LAN write, so it is set now as well, and both are restored
+                            // when the frame is not accepted.
+                            boolean wasRemote = remote;
+                            String wasProtocol = protocol;
+                            remote = false;
+                            protocol = version;
+                            boolean accepted = false;
+                            try { accepted = handleStatus(f.text); } finally { if (!accepted) { remote = wasRemote; protocol = wasProtocol; } }
+                            if (accepted) {
+                                if (wasRemote) {
                                     cloudSchedule.local();
                                     CloudCmd waiting = cloudCmd.getAndSet(null);
                                     if (waiting != null) cloudResult(waiting, CommandResult.Status.REJECTED,
@@ -1416,9 +1434,10 @@ public class MonitorService extends Service implements Runnable {
             return;
         }
 
-        if (!Prefs.flag(this, Prefs.AUTO_SAG) || !Double.isFinite(volts) || volts <= 50 || faultBits != 0 || errorActive) {
+        // While «Постоянная мощность» is on the sag protection stands aside completely (owner 19.12: it must not fight the mode).
+        if (!Prefs.flag(this, Prefs.AUTO_SAG) || Prefs.flag(this, Prefs.CP_ON) || !Double.isFinite(volts) || volts <= 50 || faultBits != 0 || errorActive) {
             sagSince = okSince = 0;
-            if (!Prefs.flag(this, Prefs.AUTO_SAG)) sagActive = false;
+            if (!Prefs.flag(this, Prefs.AUTO_SAG) || Prefs.flag(this, Prefs.CP_ON)) sagActive = false;
             return;
         }
         double low = Prefs.num(this, Prefs.SAG_V);
@@ -1468,7 +1487,6 @@ public class MonitorService extends Service implements Runnable {
             ConstantPower.Input in = new ConstantPower.Input();
             in.on = Prefs.flag(this, Prefs.CP_ON);
             in.targetKw = Prefs.num(this, Prefs.CP_KW);
-            in.paused = Prefs.flag(this, Prefs.CP_PAUSED);
             if (Prefs.get(this).contains(Prefs.MAX_AMPS) && Prefs.num(this, Prefs.MAX_AMPS) > 0)
                 in.lineLimit = Prefs.num(this, Prefs.MAX_AMPS);
             in.remote = remote;
@@ -1487,18 +1505,21 @@ public class MonitorService extends Service implements Runnable {
                 if (Double.isFinite(set) && set == Math.floor(set)) in.set = (int) set;
             }
             in.amps = t.number(dpCur, Prefs.num(this, Prefs.CURRENT_SCALE), wall);
+            in.readVolts = t.number(dpV, 10, wall);
+            if (taper.feed(tick, in.amps, in.set, in.fresh && "charing".equals(String.valueOf(t.values.get(dpState)))
+                    && in.amps >= Prefs.num(this, Prefs.THRESHOLD)))
+                info("Машина почти заряжена: ток плавно снижается, сейчас " + ConstantPower.one(in.amps) + " А", "Battery almost full");
+            in.taper = taper.on();
             in.charging = "charing".equals(String.valueOf(t.values.get(dpState))) && in.amps >= Prefs.num(this, Prefs.THRESHOLD);
-            in.manualHold = Prefs.flag(this, Prefs.MANUAL_HOLD);
             in.limitReached = stopDue;
             in.fault = faultBits != 0 || errorActive;
             // Counting or dropping (sagSince), holding or restoring (sagActive). Not sagCommandId: a queued sag command that a
             // manual start or stop removed never gets a result, and its id would hold this mode for good.
-            in.sag = Prefs.flag(this, Prefs.AUTO_SAG) && (sagActive || sagSince != 0);
-            in.sagV = Prefs.num(this, Prefs.SAG_V);
             in.busy = hasPendingOperation() || tick < manualPriorityUntil;
             in.schedule = scheduleNear(wall);
             ConstantPower.Decision d = constantPower.decide(tick, in);
             cpVolts = constantPower.volts();
+            logCarJump(wall, in);
             cpLevel = d.level;
             cpLine = d.text;
             if (d.amps < 0 || spec == null) return;
@@ -1521,6 +1542,26 @@ public class MonitorService extends Service implements Runnable {
      * A scheduled start or stop falls in this minute or the next. scheduleTick() skips its minute when any command is
      * in flight, so «Постоянная мощность» keeps the queue free around it.
      */
+    /**
+     * The car cuts its own current (to ~14 A on a sag) or lets go of that limit with the setpoint unchanged: one History
+     * event with the voltage before the charge, the voltage now and the sag between them (owner 18.12: find the car's delta).
+     */
+    private void logCarJump(long wall, ConstantPower.Input in) {
+        double v = telemetry.number(Prefs.str(this, Prefs.DP_VOLTAGE).trim(), 10, wall);
+        if (!in.fresh || !Double.isFinite(in.amps)) return;
+        if (!(in.amps >= 1)) { if (v > 50) carIdleVolts = v; carLastAmps = in.amps; carLastSet = in.set; return; }
+        double was = carLastAmps;
+        boolean sameSet = in.set == carLastSet;
+        carLastAmps = in.amps; carLastSet = in.set;
+        if (!sameSet || !Double.isFinite(was) || was < 1 || Math.abs(in.amps - was) < 3) return;
+        boolean cut = in.amps < was;
+        String sag = Double.isFinite(carIdleVolts) && v > 50 ? ", до зарядки " + Math.round(carIdleVolts) + " В, просадка " + Math.round(carIdleVolts - v) + " В" : "";
+        String text = (cut ? "Машина снизила ток " : "Машина сняла ограничение: ток ") + ConstantPower.one(was) + " → " + ConstantPower.one(in.amps)
+                + " А при установке " + in.set + " А; сеть " + (v > 50 ? Math.round(v) + " В" : "—") + sag;
+        Log.i(TAG, "CAR " + text);
+        History.event(wall, "info", text, "", "{}");
+    }
+
     private boolean scheduleNear(long now) {
         if (!Prefs.flag(this, Prefs.SCHED_ON)) return false;
         java.time.ZonedDateTime t = java.time.Instant.ofEpochMilli(now).atZone(Tariff.zone(this));
