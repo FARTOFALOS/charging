@@ -70,6 +70,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: build-${{ github.run_number }}
         run: |
-          gh release create "$TAG" build/ChargeWatch.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          # Only main and dev publish a release the app's Updater offers (/releases/latest). A claude/... branch
+          # publishes a pre-release: a direct APK link for the owner, invisible to the Updater (DECISIONS 19.12.2026).
+          pre=""
+          case "$GITHUB_REF_NAME" in main|dev) ;; *) pre="--prerelease" ;; esac
+          gh release create "$TAG" build/ChargeWatch.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $pre \
             --title "Tesla Cat $TAG" --notes "Сборка $TAG из ${GITHUB_REF_NAME} ($GITHUB_SHA). Ставится поверх, если подписана тем же ключом."
           echo "APK: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/ChargeWatch.apk" >> "$GITHUB_STEP_SUMMARY"
