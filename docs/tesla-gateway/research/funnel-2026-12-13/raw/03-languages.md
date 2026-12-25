@@ -19,7 +19,7 @@
 - Схема 2013 (англ.) — главная находка. THC: X051 7 CompEN, 8 CompPWM, 9 CompPWRSns, 10 CompDiagStat; насосы X051 13–15; вентиляторы X053; клапаны X052; LIN0 X052 3.
 - Коды: THC_w0220_PTC_PtcFault, THC_d0015_cabinPTCHeater, THC_w0115_sanityBatHeater, THC_w0196_RCCMRightTempAct, THC_d0018_activeAero, THC_d0016_chiller, THC_d0011/12, THC_w0145; BMS_w089. tff-forum.de «Heizung ausgefallen», «Fehlercode Liste».
 - PTC салона в нише ног пассажира, снятие — с каркасом панели (tff).
-- RCCM: X055 16 K-LINE, вентилятор пин 10 (F57 25 A), заслонки 7–9/11–13. Конфликт с OVMS (BFT).
+- RCCM: X055 16 K-LINE, вентилятор пин 10 (F57 25 A), заслонки 7–9/11–13. Конфликт с OVMS (BFT). *[Поправка 25.12: по тексту листа 22.3 у X055 пин 10 — GND, пин 7 — INCAR_MOT-, пинов 11/12 нет; эта строка не подтверждена.]*
 - Зарядное X042 FC_CAN 4/3; DC-DC в HVJB, CAN X046/X047. Двери X302/X332 16/15 Body CAN.
 - X437 после 09/2015 (X437A) — другая распиновка. Немецкие страницы Tesla: приложение по сотовой или Wi-Fi.
 
