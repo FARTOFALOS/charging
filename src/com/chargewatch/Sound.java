@@ -2,6 +2,7 @@ package com.chargewatch;
 
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -32,6 +33,10 @@ final class Sound {
     private static boolean ttsReady, ttsFailed;
     private static String pending;
     private static long seq;
+    private static Context appContext;
+    // Night voice (NightVolume): the owner's alarm volume saved while our sound plays at 30 %, -1 when nothing is saved.
+    private static final String NIGHT_SAVED = "night_saved_volume", NIGHT_APPLIED = "night_applied_volume";
+    private static int nightSaved = -1, nightApplied = -1;
     private static final Runnable autoStop = new Runnable() {
         @Override public void run() { stop(); }
     };
@@ -39,6 +44,7 @@ final class Sound {
     /** Speaks the phrase once. Falls back to a timed melody if no speech engine is available. */
     static void speak(final Context ctx, final String phrase) {
         final Context app = ctx.getApplicationContext();
+        appContext = app;
         main.post(new Runnable() {
             @Override public void run() {
                 if (ttsFailed) { melody(app, false); return; }
@@ -77,8 +83,9 @@ final class Sound {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { }
-            @Override public void onDone(String id) { playing = false; }
-            @Override public void onError(String id) { playing = false; }
+            @Override public void onDone(String id) { playing = false; main.post(Sound::restoreVolume); }
+            @Override public void onError(String id) { playing = false; main.post(Sound::restoreVolume); }
+            @Override public void onStop(String id, boolean interrupted) { main.post(Sound::restoreVolume); }
         });
         ttsReady = true;
         if (pending != null) { String p = pending; pending = null; speakNow(p); }
@@ -143,6 +150,7 @@ final class Sound {
 
     private static void speakNow(String phrase) {
         stopMelody();
+        quietForNight();
         playing = true;
         Log.i(TAG, "SPEAK " + phrase);
         tts.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "cw" + (seq++));
@@ -151,9 +159,11 @@ final class Sound {
     /** Plays the alarm melody; loops until stop() when forever is true, otherwise for TIMED_MS. */
     static void melody(final Context ctx, final boolean forever) {
         final Context app = ctx.getApplicationContext();
+        appContext = app;
         main.post(new Runnable() {
             @Override public void run() {
                 stopMelody();
+                quietForNight();
                 try {
                     Uri u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
                     if (u == null) u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
@@ -170,6 +180,7 @@ final class Sound {
                     if (!forever) main.postDelayed(autoStop, TIMED_MS);
                 } catch (Exception e) {
                     playing = false;
+                    restoreVolume();
                 }
             }
         });
@@ -182,6 +193,7 @@ final class Sound {
                 stopMelody();
                 if (tts != null && ttsReady) tts.stop();
                 playing = false;
+                restoreVolume();
             }
         });
     }
@@ -193,6 +205,59 @@ final class Sound {
         if (mp != null) {
             try { mp.stop(); } catch (Exception ignored) { }
             mp.release();
+            restoreVolume();
         }
+    }
+
+    // ------------------------------------------------------------------ night voice (NightVolume), main thread
+
+    /** From 00:00 to 10:00: the alarm stream at 30 % of its maximum for our sound; the owner's volume saved first. */
+    private static void quietForNight() {
+        Context c = appContext;
+        if (c == null) return;
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        if (!NightVolume.night(now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE))) {
+            restoreVolume();
+            return;
+        }
+        try {
+            AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+            int level = NightVolume.level(am.getStreamMaxVolume(AudioManager.STREAM_ALARM));
+            if (nightSaved < 0) {
+                nightSaved = am.getStreamVolume(AudioManager.STREAM_ALARM);
+                Prefs.get(c).edit().putInt(NIGHT_SAVED, nightSaved).putInt(NIGHT_APPLIED, level).commit();
+            }
+            nightApplied = level;
+            am.setStreamVolume(AudioManager.STREAM_ALARM, level, 0);
+            Log.i(TAG, "NIGHT volume " + level + " (was " + nightSaved + ")");
+        } catch (Exception e) { Log.w(TAG, "NIGHT volume: " + e.getClass().getSimpleName()); }
+    }
+
+    /** Puts the owner's alarm volume back after our sound, unless he moved it meanwhile. */
+    private static void restoreVolume() {
+        Context c = appContext;
+        if (c == null || nightSaved < 0 || playing) return;
+        try {
+            AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+            int to = NightVolume.restoreTo(nightSaved, nightApplied, am.getStreamVolume(AudioManager.STREAM_ALARM));
+            if (to >= 0) am.setStreamVolume(AudioManager.STREAM_ALARM, to, 0);
+            Log.i(TAG, "NIGHT volume back " + (to >= 0 ? to : "left as the owner set it"));
+        } catch (Exception e) { Log.w(TAG, "NIGHT restore: " + e.getClass().getSimpleName()); }
+        nightSaved = nightApplied = -1;
+        Prefs.get(c).edit().remove(NIGHT_SAVED).remove(NIGHT_APPLIED).apply();
+    }
+
+    /** After a crash or a restart mid-sound: put back the volume saved before it. Call when the service starts. */
+    static void recover(Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        main.post(() -> {
+            appContext = app;
+            if (playing || nightSaved >= 0) return;
+            android.content.SharedPreferences p = Prefs.get(app);
+            if (!p.contains(NIGHT_SAVED)) return;
+            nightSaved = p.getInt(NIGHT_SAVED, -1);
+            nightApplied = p.getInt(NIGHT_APPLIED, -1);
+            restoreVolume();
+        });
     }
 }

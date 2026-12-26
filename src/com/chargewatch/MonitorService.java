@@ -474,6 +474,7 @@ public class MonitorService extends Service implements Runnable {
             return worker == null ? START_NOT_STICKY : START_STICKY;
         }
         Prefs.migrate(this);
+        Sound.recover(this);
         History.init(this);
         createChannels(this);
         Notification n = statusNotification("Запуск мониторинга…");
