@@ -196,6 +196,22 @@ public class ConstantPowerTest {
         check(taperSeenBy(new double[][]{{0, 30}, {300, 30}, {2700, 18}}, 32, 1500),
                 "smooth 0.3 A/min from 30 A: recognised within 20 minutes of the fall");
         check(taperSeenBy(stairs(30, 1, 150, 3600), 32, 1800), "1 A stairs every 2.5 minutes: recognised within 30 minutes");
+        // The real case 26.12 (logcat of build 31, times from 10:41:04): two cuts 21.8 → 19.7 → 17.9 A in 4 s at 183 V,
+        // then flat 17.9-17.7 A; the old Taper said «Battery almost full» at 10:47:06 (and does here). Readings held between reports.
+        double[][] real26 = {{0, 19.8}, {23, 20.6}, {27, 21.7}, {88, 21.8}, {101, 19.7}, {105, 17.9}, {400, 17.8}, {700, 17.7},
+                {900, 17.9}, {1108, 17.8}, {1149, 23.3}, {1182, 21.7}};
+        Taper case26 = new Taper(); boolean case26Seen = false;
+        java.util.TreeSet<Integer> times26 = new java.util.TreeSet<>();
+        for (int t = 0; t <= 1300; t += 5) times26.add(t);
+        for (double[] p : real26) times26.add((int) p[0]);    // each report as it came, between the 5 s polls
+        for (int t : times26) {
+            double a = real26[0][1];
+            for (double[] p : real26) if (p[0] <= t) a = p[1];
+            int set = t < 101 ? 21 : t < 1180 ? 23 : 21;
+            if (case26.feed(t * 1000L, a, set, true)) case26Seen = true;
+        }
+        check(!case26Seen, "26.12 10:41-11:03 from the phone's log: cuts 21.8 → 19.7 → 17.9 A, then flat: silent");
+
         // Two falls, not one (owner 26.12): one steady fall that ends on a shelf stays silent.
         double[][] shelf = {{0, 28}, {300, 28}, {900, 25}, {4200, 25}};
         Taper sh = new Taper(); java.util.Random rs = new java.util.Random(3); boolean shSeen = false, shCandidate = false;
