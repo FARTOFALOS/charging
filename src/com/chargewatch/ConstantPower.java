@@ -14,8 +14,11 @@ import java.util.Locale;
  * «сразу просчитать и сбросить, потом отрегулировать»). A car that takes more than the setpoint, or less (its own limit,
  * a 6-8 A gap), is handled the same way, by the next minute's measurement.
  *
- * No raise while the car does not respond: a raise that added less than 0.3 A while the setpoint stands 2 A or more above
- * the car's current (end of charge, the car's own limit) stops raising for 10 minutes; Taper (end of charge) also stops it.
+ * A car that does not respond to a raise is probed further, not given up on (owner 27.12, his rule of 18.12: on a grid sag
+ * the car cuts to ~14 A and takes more only once the setpoint stands well above the one it started with): a raise that
+ * added less than 0.3 A while the setpoint stands 2 A or more above the car's current makes the next raises +2 A a
+ * minute, up to the line limit; the first raise the car follows ends the probing. Only at the limit does the screen say
+ * that the car limits itself. Taper (end of charge) stops raising altogether.
  * Without charging the setpoint is kept at most at what gives the target (a new charge must not start at 32 A).
  * Holds on stale data, away from home, read-only, a limit stop, a station fault, around a scheduled start or stop.
  */
@@ -29,9 +32,14 @@ final class ConstantPower {
     static final long HOLD_MS = WINDOW_MS;
     /** Nothing is sent while the car's current is this close to the need: ±0.6 A ≈ ±0.12 kW (owner 19.12: exact target). */
     static final double DEADBAND_A = 0.6;
-    /** A raise that adds less than this, with the setpoint 2 A over the car: the car does not respond; no raise for PROBE_MS. */
+    /** A raise that adds less than this, with the setpoint 2 A over the car: the car does not respond; probe further. */
     static final double RAISE_GAIN_A = 0.3;
-    static final long PROBE_MS = 10 * 60000L;
+    /**
+     * While the car does not respond, each minute's raise is this many amps, up to the line limit (owner 27.12: «нужно
+     * было сделать этот больший зазор»). Small steps find the lowest setpoint the car answers, which keeps the jump small
+     * when the car later lifts its own limit and takes the whole setpoint (19.12 13:42).
+     */
+    static final int PROBE_STEP_A = 2;
     /** After a command the station refused or did not confirm. */
     static final long RETRY_MS = 5 * 60000L;
     static final int STEP_A = 1;
@@ -106,7 +114,7 @@ final class ConstantPower {
     private boolean raised;
     private int raisedTo = -1;
     private double raisedFrom = Double.NaN;
-    private long noRaiseUntil;
+    private boolean probing;
     private double prevAmps = Double.NaN;
     private int prevAmpsSet = -1;
     private long jumpAt = Long.MIN_VALUE / 2;
@@ -155,7 +163,7 @@ final class ConstantPower {
         if (in.charging && Double.isFinite(in.amps)) {
             if (Double.isFinite(prevAmps) && in.set == prevAmpsSet && Math.abs(in.amps - prevAmps) >= JUMP_A) jumpAt = now;
             prevAmps = in.amps; prevAmpsSet = in.set;
-        } else { prevAmps = Double.NaN; lastDir = 0; }
+        } else { prevAmps = Double.NaN; lastDir = 0; probing = false; }
         String head = head(in.targetKw);
         if (!in.on) { retrying = false; return new Decision(Reason.OFF, -1, "", QUIET); }
         if (!(in.targetKw > 0)) return quiet(Reason.NO_TARGET, "Цель мощности не задана", WARN);
@@ -197,24 +205,25 @@ final class ConstantPower {
         double ref = Double.isFinite(in.amps) ? in.amps : in.set;
         if (raised && in.set == raisedTo && changed && now - changedAt >= HOLD_MS) {
             // A minute under our raise: did the car take more? If not, and the setpoint is well above it, it limits itself.
-            if (ref - raisedFrom < RAISE_GAIN_A && in.set >= ref + 2) noRaiseUntil = now + PROBE_MS;
+            probing = ref - raisedFrom < RAISE_GAIN_A && in.set >= ref + 2;
             raised = false;
         }
         double err = need - ref;
         if (Math.abs(err) < DEADBAND_A)
             return quiet(Reason.ON_TARGET, head + " · держу " + one(ref * volts / 1000) + " кВт (" + one(ref) + " А, установка " + in.set + " А)", NORMAL);
         if (err > 0) {
-            if (in.set >= cap)
-                return quiet(Reason.AT_MAX, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : ""), WARN);
             if (in.taper)
                 return quiet(Reason.TAPER, head + " · машина почти заряжена: берёт " + one(ref) + " А, не повышаю", NORMAL);
-            if (now < noRaiseUntil)
-                return quiet(Reason.CAR_LIMITED, head + " · машина берёт " + one(ref) + " А при установке " + in.set + " А, больше не берёт", WARN);
+            if (in.set >= cap && ref <= in.set - 2)
+                return quiet(Reason.CAR_LIMITED, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : "")
+                        + ": машина сама берёт " + one(ref) + " А, жду, когда снимет ограничение", WARN);
+            if (in.set >= cap)
+                return quiet(Reason.AT_MAX, head + " · упор " + cap + " А" + (cap < in.max ? " (предел линии)" : ""), WARN);
         } else if (in.set <= in.min) return quiet(Reason.AT_MIN, head + " · минимум станции " + in.min + " А", WARN);
         int dir = err > 0 ? 1 : -1;
         if (dir == -lastDir && now - lastDirAt < REVERSE_MS && Math.abs(err) < REVERSE_A)
             return quiet(Reason.ON_TARGET, head + " · держу " + one(ref * volts / 1000) + " кВт (" + one(ref) + " А, установка " + in.set + " А): цель между двумя уставками", NORMAL);
-        int want = (int) Math.max(in.min, Math.min(cap, in.set + Math.round(err)));
+        int want = (int) Math.max(in.min, Math.min(cap, in.set + (err > 0 && probing ? PROBE_STEP_A : Math.round(err))));
         if (want == in.set) want = in.set + (err > 0 ? 1 : -1);
         want = Math.max(in.min, Math.min(cap, want));
         if (changed && now - changedAt < HOLD_MS)
@@ -223,7 +232,8 @@ final class ConstantPower {
             return quiet(Reason.WAIT, head + " · ток машины скачком изменился, жду " + seconds(jumpAt + SETTLE_MS - now), NORMAL);
         raised = want > in.set; raisedTo = want; raisedFrom = ref;
         lastDir = want > in.set ? 1 : -1; lastDirAt = now;
-        return new Decision(Reason.STEP, want, head + " · " + in.set + " → " + want + " А", NORMAL);
+        return new Decision(Reason.STEP, want, head + " · " + in.set + " → " + want + " А"
+                + (want > in.set && probing ? ": машина ограничивает ток, повышаю установку" : ""), NORMAL);
     }
 
     private static Decision quiet(Reason reason, String text, int level) { return new Decision(reason, -1, text, level); }

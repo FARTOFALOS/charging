@@ -25,6 +25,7 @@ public class ConstantPowerTest {
         double u0 = 198, r, noise;
         boolean follow = true, feed = true, apply = true;
         double gap;   // the car takes the setpoint minus this many amps (owner 18.12: set 28 A, the car follows with a gap)
+        Car car;      // when set: the car's current from the setpoint and time, every second
         int pending = -1;
         long applyAt;
         final List<long[]> cmds = new ArrayList<>();   // {time, from, to}
@@ -42,6 +43,7 @@ public class ConstantPowerTest {
                     pending = -1;
                     in.busy = false;
                 }
+                if (car != null) in.amps = car.amps(t, in.set);
                 if (feed && (t / 1000) % 5 == 0) cp.voltage(t, volts());
                 last = cp.decide(t, in);
                 if (last.amps >= 0) {
@@ -70,6 +72,59 @@ public class ConstantPowerTest {
         int minSet() { int m = in.set; for (long[] c : cmds) m = (int) Math.min(m, c[2]); return m; }
     }
 
+    interface Car { double amps(long t, int set); }
+
+    /**
+     * The owner's car on a sagging grid (18.12 and 27.12): from the start of a charge it takes 14 A whatever the setpoint,
+     * until the setpoint stands `respond` A or more above the setpoint it started with; from then on it follows the setpoint
+     * minus `gap` (log 27.12: set 28 → 21.7 A, set 27 → 20.8 A). After `unlockMs` it lifts its limit and takes the whole
+     * setpoint (19.12 13:42: 20.9 → 27.8 A at once).
+     */
+    static final class LimitedCar implements Car {
+        final long start, unlockMs; final int s0, respond; final double gap;
+        boolean released;
+        LimitedCar(long start, int s0, int respond, double gap, long unlockMs) {
+            this.start = start; this.s0 = s0; this.respond = respond; this.gap = gap; this.unlockMs = unlockMs;
+        }
+        public double amps(long t, int set) {
+            if (t - start >= unlockMs) return set;
+            if (set >= s0 + respond) released = true;
+            return released ? Math.max(0, set - gap) : Math.min(14, set);
+        }
+    }
+
+    /** Minutes until the car takes the need (±0.6 A), -1 if never within the run; plus what the regulator said. */
+    static final class Run {
+        double minutesToTarget = -1; boolean saidLimited; int maxSet; int commands; double jumpA; int cutTo = -1; double maxKwAfterUnlock; long cutAfterMs = -1;
+    }
+
+    static Run limitedRun(int respond, long unlockMs, long runMs) {
+        Sim s = warm(195, 20, 4.2);                       // idle preset left 20 A (≈ 4.2 kW at 195 V): the car starts there
+        LimitedCar car = new LimitedCar(s.t, 20, respond, 6, unlockMs);
+        s.follow = false; s.car = car; s.in.amps = 14;
+        Run r = new Run();
+        double need = 4200 / 195.0;
+        long start = s.t;
+        double before = Double.NaN;
+        while (s.t - start < runMs) {
+            s.run(1000);
+            if (r.minutesToTarget < 0 && Math.abs(s.in.amps - need) < 0.6) r.minutesToTarget = (s.t - start) / 60000.0;
+            if (s.last.reason == ConstantPower.Reason.CAR_LIMITED) r.saidLimited = true;
+            if (s.t - start == unlockMs - 1000) before = s.in.amps;
+            if (s.t - start == unlockMs && Double.isFinite(before)) r.jumpA = s.in.amps - before;
+            if (s.t - start > unlockMs) r.maxKwAfterUnlock = Math.max(r.maxKwAfterUnlock, s.in.amps * 195 / 1000);
+            if (s.t - start > unlockMs && r.cutTo < 0 && !s.cmds.isEmpty() && s.cmds.get(s.cmds.size() - 1)[0] > start + unlockMs)
+                { r.cutTo = (int) s.cmds.get(s.cmds.size() - 1)[2]; r.cutAfterMs = s.cmds.get(s.cmds.size() - 1)[0] - start - unlockMs; }
+        }
+        r.maxSet = s.maxSet(); r.commands = s.cmds.size();
+        return r;
+    }
+
+    static String describe(Run r) {
+        return String.format(java.util.Locale.US, "to target %.0f min, said «не берёт» %s, max set %d A, %d commands, unlock jump +%.1f A, max %.1f kW after unlock, first cut after unlock to %d A, %d s after the jump",
+                r.minutesToTarget, r.saidLimited, r.maxSet, r.commands, r.jumpA, r.maxKwAfterUnlock, r.cutTo, r.cutAfterMs / 1000);
+    }
+
     static ConstantPower.Input base() {
         ConstantPower.Input in = new ConstantPower.Input();
         in.on = true; in.targetKw = 4.0; in.lineLimit = 32; in.control = true;
@@ -94,6 +149,11 @@ public class ConstantPowerTest {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0 && "car".equals(args[0])) {
+            for (int respond : new int[]{4, 8, 10, 12})
+                System.out.println("respond +" + respond + " A: " + describe(limitedRun(respond, 40 * 60000L, 60 * 60000L)));
+            return;
+        }
         check("Цель 4,0 кВт".equals(ConstantPower.head(4.0)), "head: «Цель 4,0 кВт»");
         check(ConstantPower.amps(4.0, 198, 8, 32) == 20 && ConstantPower.amps(4.0, 230, 8, 32) == 17, "estimate: 4 kW = 20 A at 198 V, 17 A at 230 V");
 
@@ -155,13 +215,25 @@ public class ConstantPowerTest {
         noisy.run(30 * 60000);
         check(noisy.cmds.isEmpty(), "200 V ± 3 V at 20 A, 4.0 kW: no command in 30 min (got " + noisy.cmds.size() + ")");
 
-        // --- a car that does not respond (its own limit or end of charge): stops raising
+        // --- a car that does not respond (owner 27.12): probe +2 A a minute up to the line limit, only there «сама берёт»
         Sim stuck = warm(200, 16, 4.6);
         stuck.follow = false; stuck.in.amps = 14;
-        stuck.run(5 * 60000);
-        check(stuck.cmds.size() == 1 && stuck.last.reason == ConstantPower.Reason.CAR_LIMITED, "car stays at 14 A: one raise, then «больше не берёт» (" + stuck.cmds.size() + ", " + stuck.last.reason + ")");
-        stuck.run(10 * 60000);
-        check(stuck.cmds.size() == 2, "a probe after 10 minutes (" + stuck.cmds.size() + ")");
+        stuck.run(6 * 60000);
+        check(stuck.in.set == 32 && stuck.last.reason == ConstantPower.Reason.CAR_LIMITED,
+                "car stays at 14 A: raises on to the line limit 32 A, then «машина сама берёт» (" + stuck.in.set + ", " + stuck.last.reason + ")");
+        boolean probeSteps = true;
+        for (int i = 1; i < stuck.cmds.size(); i++) probeSteps &= stuck.cmds.get(i)[2] - stuck.cmds.get(i)[1] <= ConstantPower.PROBE_STEP_A;
+        check(probeSteps && stuck.minInterval(0) >= 60000, "after the first unanswered raise: +2 A at most, one a minute (" + stuck.cmds.size() + " commands)");
+        int atCap = stuck.cmds.size();
+        stuck.run(20 * 60000);
+        check(stuck.cmds.size() == atCap, "at the limit: no more commands while the car limits itself");
+        ConstantPowerTest.Run late = limitedRun(10, 40 * 60000L, 60 * 60000L);
+        check(late.minutesToTarget > 0 && late.minutesToTarget <= 5 && !late.saidLimited && late.maxSet <= 30,
+                "car at 14 A answers only at +10 A over its start: target in " + late.minutesToTarget + " min, set at most " + late.maxSet + " A (was 13 min and 32 A)");
+        check(late.cutTo > 0 && late.cutTo < 26 && late.cutAfterMs >= ConstantPower.SETTLE_MS,
+                "the car lifts its limit and takes the whole setpoint: cut back to the need (" + late.cutTo + " A), not sooner than 30 s after the jump (" + late.cutAfterMs / 1000 + " s)");
+        ConstantPowerTest.Run never = limitedRun(20, 40 * 60000L, 30 * 60000L);
+        check(never.saidLimited && never.maxSet == 32, "a car that answers nothing up to 32 A: «сама берёт» at the line limit");
         Sim full = warm(200, 22, 4.4);
         full.follow = false; full.in.amps = 15; full.in.taper = true;
         full.run(5 * 60000);
