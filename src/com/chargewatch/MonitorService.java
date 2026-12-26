@@ -474,6 +474,7 @@ public class MonitorService extends Service implements Runnable {
             return worker == null ? START_NOT_STICKY : START_STICKY;
         }
         Prefs.migrate(this);
+        Sound.recover(this);
         History.init(this);
         createChannels(this);
         Notification n = statusNotification("Запуск мониторинга…");
@@ -1506,8 +1507,9 @@ public class MonitorService extends Service implements Runnable {
             }
             in.amps = t.number(dpCur, Prefs.num(this, Prefs.CURRENT_SCALE), wall);
             in.readVolts = t.number(dpV, 10, wall);
+            double percent = sT0 == 0 || !liveEnergyKnown ? Double.NaN : estimatePercent(this, sKwh);
             if (taper.feed(tick, in.amps, in.set, in.fresh && "charing".equals(String.valueOf(t.values.get(dpState)))
-                    && in.amps >= Prefs.num(this, Prefs.THRESHOLD)))
+                    && in.amps >= Prefs.num(this, Prefs.THRESHOLD), percent))
                 info("Машина почти заряжена: ток плавно снижается, сейчас " + ConstantPower.one(in.amps) + " А", "Battery almost full");
             in.taper = taper.on();
             in.charging = "charing".equals(String.valueOf(t.values.get(dpState))) && in.amps >= Prefs.num(this, Prefs.THRESHOLD);
