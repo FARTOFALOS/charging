@@ -175,6 +175,48 @@ public class ConstantPowerTest {
         for (int t = 0; t <= 1200; t += 5) if (cut.feed(t * 1000L, t < 120 ? 20 : 14, 22, true)) cutSeen = true;
         check(!cutSeen, "sharp cut 20 → 14 A: not an end of charge");
 
+        // 26.12: false «Battery almost full» at 53 %. The car's own drops that are not an end of charge must stay silent.
+        check(!taperSeen(new double[][]{{0, 27}, {600, 27}, {605, 25.6}, {610, 24.2}, {615, 22.8}, {620, 21.4}, {625, 21}, {3600, 21}}, 28),
+                "drop 27 → 21 A spread over 4 readings, then flat for an hour: silent");
+        check(!taperSeen(new double[][]{{0, 27}, {600, 27}, {720, 21}, {3600, 21}}, 28),
+                "drop 27 → 21 A over 2 minutes, then flat: silent");
+        check(!taperSeen(new double[][]{{0, 30}, {600, 30}, {660, 28}, {720, 26}, {780, 26}, {3600, 26}}, 31),
+                "two 2 A minute steps, then flat: silent");
+        check(!taperSeen(new double[][]{{0, 27}, {900, 27}, {960, 25}, {3600, 25}}, 28),
+                "one 2 A step after 15 flat minutes, then flat: silent");
+        check(!taperSeen(new double[][]{{0, 26}, {300, 24}, {600, 26}, {900, 24}, {1200, 26}, {1500, 24}, {3600, 24}}, 28),
+                "car current wandering 24-26 A: silent");
+        Taper known = new Taper(); boolean knownSeen = false;
+        for (int t = 0; t <= 1800; t += 5) if (known.feed(t * 1000L, 25 - 0.3 * t / 60.0, 28, true, 53)) knownSeen = true;
+        check(!knownSeen, "a steady fall while the app estimates 53 %: silent");
+        Taper knownFull = new Taper(); boolean knownFullSeen = false;
+        for (int t = 0; t <= 1800; t += 5) if (knownFull.feed(t * 1000L, 25 - 0.3 * t / 60.0, 28, true, 92)) knownFullSeen = true;
+        check(knownFullSeen, "the same fall at an estimated 92 %: end of charge");
+        // A real end of charge still speaks: smooth, and in 1 A stairs.
+        check(taperSeenBy(new double[][]{{0, 30}, {300, 30}, {2700, 18}}, 32, 1500),
+                "smooth 0.3 A/min from 30 A: recognised within 20 minutes of the fall");
+        check(taperSeenBy(stairs(30, 1, 150, 3600), 32, 1800), "1 A stairs every 2.5 minutes: recognised within 30 minutes");
+        // Two falls, not one (owner 26.12): one steady fall that ends on a shelf stays silent.
+        double[][] shelf = {{0, 28}, {300, 28}, {900, 25}, {4200, 25}};
+        Taper sh = new Taper(); java.util.Random rs = new java.util.Random(3); boolean shSeen = false, shCandidate = false;
+        for (int t = 0; t <= 4200; t += 5) { if (sh.feed(t * 1000L, ampsAt(shelf, t, rs), 29, true)) shSeen = true; shCandidate |= sh.candidate(); }
+        check(shCandidate && !shSeen, "one slow fall 28 → 25 A, then a shelf for 55 minutes: candidate only, silent");
+        check(!sh.candidate(), "the shelf drops the candidate");
+        check(taperSeen(new double[][]{{0, 28}, {300, 28}, {900, 25}, {1200, 25}, {1500, 23.5}, {2400, 20}}, 29),
+                "slow fall, a 5-minute shelf, then it keeps falling: end of charge");
+        check(!taperSeen(new double[][]{{0, 28}, {300, 28}, {900, 25}, {1080, 25}, {1100, 22}, {3600, 22}}, 29),
+                "slow fall, then a sharp cut, then flat: silent");
+        Taper early = new Taper(); java.util.Random re = new java.util.Random(5); double announcedAt = Double.NaN;
+        double[][] real = {{0, 31}, {600, 31}, {600 + 60 * 70, 3}};
+        for (int t = 0; t <= 600 + 60 * 70; t += 5) {
+            double a = ampsAt(real, t, re);
+            if (early.feed(t * 1000L, a, 32, a >= 3) && Double.isNaN(announcedAt)) announcedAt = a;
+        }
+        check(announcedAt >= 20, "real end of charge 31 → 3 A over 70 minutes: announced while the car still takes " + announcedAt + " A");
+        Taper once = new Taper(); int times = 0;
+        for (int t = 0; t <= 3600; t += 5) if (once.feed(t * 1000L, Math.max(3, 30 - 0.4 * t / 60.0), 32, true)) times++;
+        check(times == 1, "one notice per end of charge (" + times + ")");
+
         // --- idle preset
         Sim pre = warm(224, 28, 4.2);
         pre.in.charging = false; pre.in.readVolts = 224;
@@ -214,5 +256,32 @@ public class ConstantPowerTest {
         System.out.println(failures == 0 ? "ConstantPowerTest: all " + checks + " checks passed"
                 : "ConstantPowerTest: " + failures + " of " + checks + " checks failed");
         if (failures != 0) System.exit(1);
+    }
+
+    /** Piecewise-linear current through the given {second, amps} points, sampled every 5 s with ±0.1 A noise. */
+    static double ampsAt(double[][] pts, int t, java.util.Random r) {
+        double a = pts[pts.length - 1][1];
+        for (int i = 1; i < pts.length; i++) if (t <= pts[i][0]) {
+            double f = (t - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]);
+            a = pts[i - 1][1] + f * (pts[i][1] - pts[i - 1][1]); break;
+        }
+        return Math.round((a + (r.nextDouble() - 0.5) * 0.2) * 10) / 10.0;
+    }
+
+    static boolean taperSeen(double[][] pts, int set) { return taperSeenBy(pts, set, (int) pts[pts.length - 1][0]); }
+
+    static boolean taperSeenBy(double[][] pts, int set, int bySecond) {
+        Taper tp = new Taper(); java.util.Random r = new java.util.Random(7);
+        for (int t = 0; t <= bySecond; t += 5) if (tp.feed(t * 1000L, ampsAt(pts, t, r), set, true)) return true;
+        return false;
+    }
+
+    /** From start amps, down `step` A every `every` seconds, until `until`. */
+    static double[][] stairs(double start, double step, int every, int until) {
+        java.util.List<double[]> p = new java.util.ArrayList<>();
+        double a = start;
+        p.add(new double[]{0, a});
+        for (int t = 600; t <= until; t += every) { p.add(new double[]{t - 1, a}); a -= step; p.add(new double[]{t, a}); }
+        return p.toArray(new double[0][]);
     }
 }
