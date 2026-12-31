@@ -9,10 +9,11 @@ import java.util.Locale;
  * that the car takes that power, up and down, at any grid voltage. Pure Java, tested by tools/tests/ConstantPowerTest.java.
  *
  * Once a minute while charging: need = P / U (U = median of the last 60 s of voltage readings), err = need - the current
- * the car really takes. Inside ±0.6 A nothing is sent. Otherwise ONE command: setpoint + round(err), within [station
- * minimum, min(station maximum, «Максимальный ток»)]: a cut goes straight to what is needed, so does a raise (owner 19.12:
- * «сразу просчитать и сбросить, потом отрегулировать»). A car that takes more than the setpoint, or less (its own limit,
- * a 6-8 A gap), is handled the same way, by the next minute's measurement.
+ * the car really takes. Inside ±0.6 A nothing is sent. Otherwise a command: setpoint + round(err), within [station
+ * minimum, min(station maximum, «Максимальный ток»)]. A raise goes straight to what is needed (owner 19.12). A cut goes
+ * down in steps (owner 31.12, see CUT_BELOW_A): the setpoint is never put more than 2 A below the car's real current, and
+ * the next step waits until the car has followed. A car that takes less than the setpoint (its own limit, a 6-8 A gap)
+ * is corrected by the next minute's measurement.
  *
  * A car that does not respond to a raise is probed further, not given up on (owner 27.12, his rule of 18.12: on a grid sag
  * the car cuts to ~14 A and takes more only once the setpoint stands well above the one it started with): a raise that
@@ -28,7 +29,7 @@ final class ConstantPower {
     static final int MIN_SAMPLES = 6;
     /** No voltage reading for this long breaks the window: older readings are dropped (MonitorService.OFFLINE_MS). */
     static final long GAP_MS = 20000;
-    /** One command a minute at most, up or down (owner 18.12); a decision is taken on readings under the present setpoint. */
+    /** One command a minute at most (owner 18.12), except the steps of a cut (CUT_HOLD_MS); readings under the present setpoint. */
     static final long HOLD_MS = WINDOW_MS;
     /** Nothing is sent while the car's current is this close to the need: ±0.6 A ≈ ±0.12 kW (owner 19.12: exact target). */
     static final double DEADBAND_A = 0.6;
@@ -44,10 +45,16 @@ final class ConstantPower {
     static final long RETRY_MS = 5 * 60000L;
     static final int STEP_A = 1;
     /**
-     * 19.12 13:42: the car jumped 20.9 → 27.8 A at set 27 A, our cut 27 → 21 A came 6 s later, and a second after it the
-     * station stopped on its own fault «перегрузка по току». The owner cuts 6 A by hand without a fault: the car was not
-     * yet settled. After a jump of the car's current (3 A or more, the setpoint unchanged) nothing is sent for 30 s.
+     * The station stops on its own fault «перегрузка по току» about a second after the setpoint falls far below what the
+     * car takes: 19.12 13:42 (car 27.8 A, cut 27 → 21 A) and 31.12 16:43 (car 28.7 A for 30 s without a fault, then cut
+     * 28 → 21 A, fault 1.2 s later). So a cut never puts the setpoint more than this below the car's real current.
      */
+    static final double CUT_BELOW_A = 2;
+    /** Between the steps of a cut while the car takes the whole setpoint: it follows in 4-8 s, readings come every 5 s. */
+    static final long CUT_HOLD_MS = 10000;
+    /** The car takes the whole setpoint when it is within this of it; below that it limits itself: one command a minute. */
+    static final double FOLLOWS_A = 1;
+    /** After a jump of the car's current (3 A or more, the setpoint unchanged) nothing is raised for 30 s. Cuts do not wait. */
     static final double JUMP_A = 3;
     static final long SETTLE_MS = 30000;
     /**
@@ -223,12 +230,17 @@ final class ConstantPower {
         int dir = err > 0 ? 1 : -1;
         if (dir == -lastDir && now - lastDirAt < REVERSE_MS && Math.abs(err) < REVERSE_A)
             return quiet(Reason.ON_TARGET, head + " · держу " + one(ref * volts / 1000) + " кВт (" + one(ref) + " А, установка " + in.set + " А): цель между двумя уставками", NORMAL);
-        int want = (int) Math.max(in.min, Math.min(cap, in.set + (err > 0 && probing ? PROBE_STEP_A : Math.round(err))));
-        if (want == in.set) want = in.set + (err > 0 ? 1 : -1);
+        int want = in.set + (int) (err > 0 && probing ? PROBE_STEP_A : Math.round(err));
+        if (want == in.set) want = in.set + dir;
+        if (dir < 0) want = Math.max(want, (int) Math.ceil(ref - CUT_BELOW_A - 1e-9));
+        // The line limit wins over the step: a setpoint above it would be refused (validate), so the cut goes to it at once.
         want = Math.max(in.min, Math.min(cap, want));
-        if (changed && now - changedAt < HOLD_MS)
-            return quiet(Reason.WAIT, head + " · " + in.set + " → " + want + " А через " + seconds(changedAt + HOLD_MS - now), NORMAL);
-        if (now - jumpAt < SETTLE_MS)
+        if (dir < 0 && want >= in.set)
+            return quiet(Reason.WAIT, head + " · снижаю ток, жду машину: берёт " + one(ref) + " А при установке " + in.set + " А", NORMAL);
+        long hold = dir < 0 && ref >= in.set - FOLLOWS_A ? CUT_HOLD_MS : HOLD_MS;
+        if (changed && now - changedAt < hold)
+            return quiet(Reason.WAIT, head + " · " + in.set + " → " + want + " А через " + seconds(changedAt + hold - now), NORMAL);
+        if (dir > 0 && now - jumpAt < SETTLE_MS)
             return quiet(Reason.WAIT, head + " · ток машины скачком изменился, жду " + seconds(jumpAt + SETTLE_MS - now), NORMAL);
         raised = want > in.set; raisedTo = want; raisedFrom = ref;
         lastDir = want > in.set ? 1 : -1; lastDirAt = now;
