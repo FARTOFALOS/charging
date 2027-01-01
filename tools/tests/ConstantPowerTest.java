@@ -30,6 +30,7 @@ public class ConstantPowerTest {
         long applyAt;
         final List<long[]> cmds = new ArrayList<>();   // {time, from, to}
         ConstantPower.Decision last;
+        int deepCuts; // cuts that put the setpoint more than 2 A below the car's current (31.12: the station trips)
         Sim(long seed) { rnd = new Random(seed); }
         Sim() { this(1); }
         double volts() { return u0 - r * (follow ? in.set : in.amps) + (noise > 0 ? (rnd.nextDouble() * 2 - 1) * noise : 0); }
@@ -48,6 +49,7 @@ public class ConstantPowerTest {
                 last = cp.decide(t, in);
                 if (last.amps >= 0) {
                     cmds.add(new long[]{t, in.set, last.amps});
+                    if (in.charging && last.amps < in.set && last.amps < in.amps - 2 - 1e-6) deepCuts++;
                     cp.sent(t);
                     if (apply) { pending = last.amps; applyAt = t + 2000; in.busy = true; }
                 }
@@ -70,6 +72,23 @@ public class ConstantPowerTest {
         }
         int maxSet() { int m = in.set; for (long[] c : cmds) m = (int) Math.max(m, c[2]); return m; }
         int minSet() { int m = in.set; for (long[] c : cmds) m = (int) Math.min(m, c[2]); return m; }
+    }
+
+    /**
+     * 31.12 16:42: the car limits itself at set - 6 A, at unlockAt takes set + 0.7 A, and then follows a new setpoint 5 s
+     * later. The station trips when its setpoint stands 3 A or more below the current (a model of the two logged faults).
+     */
+    static final class TripCar implements Car {
+        final long unlockAt, lag; int held = -1, seen = -1; long seenAt; boolean tripped;
+        TripCar(long unlockAt, long lag) { this.unlockAt = unlockAt; this.lag = lag; }
+        public double amps(long t, int set) {
+            if (held < 0) held = seen = set;
+            if (set != seen) { seen = set; seenAt = t; }
+            if (t - seenAt >= lag) held = seen;
+            double a = t < unlockAt ? held - 6.1 : held + 0.7;
+            if (a - set >= 3) tripped = true;
+            return a;
+        }
     }
 
     interface Car { double amps(long t, int set); }
@@ -95,7 +114,7 @@ public class ConstantPowerTest {
 
     /** Minutes until the car takes the need (±0.6 A), -1 if never within the run; plus what the regulator said. */
     static final class Run {
-        double minutesToTarget = -1; boolean saidLimited; int maxSet; int commands; double jumpA; int cutTo = -1; double maxKwAfterUnlock; long cutAfterMs = -1;
+        double minutesToTarget = -1; boolean saidLimited; int maxSet; int commands; double jumpA; int cutTo = -1; double maxKwAfterUnlock; long cutAfterMs = -1; double finalA; int deepCuts;
     }
 
     static Run limitedRun(int respond, long unlockMs, long runMs) {
@@ -113,10 +132,10 @@ public class ConstantPowerTest {
             if (s.t - start == unlockMs - 1000) before = s.in.amps;
             if (s.t - start == unlockMs && Double.isFinite(before)) r.jumpA = s.in.amps - before;
             if (s.t - start > unlockMs) r.maxKwAfterUnlock = Math.max(r.maxKwAfterUnlock, s.in.amps * 195 / 1000);
-            if (s.t - start > unlockMs && r.cutTo < 0 && !s.cmds.isEmpty() && s.cmds.get(s.cmds.size() - 1)[0] > start + unlockMs)
+            if (s.t - start >= unlockMs && r.cutTo < 0 && !s.cmds.isEmpty() && s.cmds.get(s.cmds.size() - 1)[0] >= start + unlockMs)
                 { r.cutTo = (int) s.cmds.get(s.cmds.size() - 1)[2]; r.cutAfterMs = s.cmds.get(s.cmds.size() - 1)[0] - start - unlockMs; }
         }
-        r.maxSet = s.maxSet(); r.commands = s.cmds.size();
+        r.maxSet = s.maxSet(); r.commands = s.cmds.size(); r.finalA = s.in.amps; r.deepCuts = s.deepCuts;
         return r;
     }
 
@@ -167,25 +186,56 @@ public class ConstantPowerTest {
         Sim hand = warm(190, 25, 4.1);
         hand.follow = false; hand.in.amps = 25.8;   // a manual 25 A, the car takes 0.8 A more than set
         hand.run(1000);
-        check(hand.cmds.size() == 1 && hand.cmds.get(0)[2] == 21, "25 A by hand, car 25.8 A, need 21.6 A at 190 V: one cut to 21 A (got " + hand.cmds.get(0)[2] + ")");
+        check(hand.cmds.size() == 1 && hand.cmds.get(0)[2] == 24, "25 A by hand, car 25.8 A, need 21.6 A at 190 V: first step to 24 A (got " + hand.cmds.get(0)[2] + ")");
+
+        hand.run(5 * 60000);
+        check(hand.cmds.size() == 1 && hand.last.reason == ConstantPower.Reason.WAIT, "the car stays at 25.8 A: no further step until it follows (" + hand.last.text + ")");
 
         Sim climate = warm(213, 20, 4.2);
         climate.run(61000);
         int before = climate.cmds.size();
         climate.in.set = 32; climate.in.amps = 32;   // the car takes the whole setpoint
-        climate.run(70000);
-        check(climate.cmds.size() == before + 1 && climate.in.set == 20, "the car jumps to 32 A: within a minute one cut back to 20 A (set " + climate.in.set + ", " + climate.last.reason + " " + climate.last.text + ")");
+        climate.run(90000);
+        check(climate.cmds.size() == before + 6 && climate.in.set == 20 && climate.deepCuts == 0, "the car jumps to 32 A: 2 A steps back to 20 A within 90 s (set " + climate.in.set + ", " + climate.last.reason + " " + climate.last.text + ")");
 
         // 19.12 13:42: set 27 A, the car limits itself at 20.9 A, then jumps to 27.8 A; a cut 6 s later tripped the station
-        Sim jump = warm(209, 27, 4.2);
+        Sim jump = warm(209, 27, 4.35);
         jump.follow = false; jump.in.amps = 20.9;
         jump.run(2 * 60000);
         int beforeJump = jump.cmds.size();
         jump.in.amps = 27.8;
-        jump.run(29000);
-        check(jump.cmds.size() == beforeJump && jump.last.reason == ConstantPower.Reason.WAIT, "the car jumps 20.9 → 27.8 A: no command for 30 s (" + jump.last.reason + " " + jump.last.text + ")");
-        jump.run(32000);
-        check(jump.cmds.size() == beforeJump + 1 && jump.cmds.get(beforeJump)[2] < 27, "then one cut (" + (jump.cmds.size() - beforeJump) + ")");
+        jump.run(5000);
+        check(jump.cmds.size() == beforeJump + 1 && jump.cmds.get(beforeJump)[2] == 26, "the car jumps 20.9 → 27.8 A: the first step, 27 → 26 A, at once");
+
+        // 31.12 16:42 from the phone's log: set 28 A, car 21.9 A, jump to 28.7 A, target 4.2 kW at 194 V
+        for (long lag : new long[]{5000, 8000, 20000}) {
+            Sim trip = warm(194, 28, 4.2);
+            TripCar tc = new TripCar(trip.t + 2 * 60000, lag);
+            trip.follow = false; trip.car = tc; trip.in.amps = 21.9;
+            trip.run(2 * 60000 - 1000);
+            int pre = trip.cmds.size();
+            long jumpT = trip.t;
+            trip.run(5 * 60000);
+            long lastCut = trip.cmds.isEmpty() ? 0 : trip.cmds.get(trip.cmds.size() - 1)[0] - jumpT;
+            check(!tc.tripped && trip.deepCuts == 0 && Math.abs(trip.in.amps - 4200 / 194.0) < 0.6,
+                    "31.12 case, car follows in " + lag / 1000 + " s: comes down to " + trip.in.amps + " A in " + (trip.cmds.size() - pre)
+                            + " steps, " + lastCut / 1000 + " s, the station does not trip");
+        }
+
+        // a raise still waits 30 s after a jump: the car drops 20 → 15 A by itself
+        Sim drop = warm(200, 20, 4.0);
+        drop.run(2 * 60000);
+        drop.follow = false; drop.in.amps = 15;
+        drop.run(29000);
+        check(drop.cmds.isEmpty() && drop.last.reason == ConstantPower.Reason.WAIT, "the car drops 20 → 15 A: no raise for 30 s");
+        drop.run(3000);
+        check(drop.cmds.size() == 1, "then the raise");
+
+        // the owner lowers «Максимальный ток» below the setpoint: a step above the limit would be refused
+        Sim lowered = warm(200, 30, 4.0);
+        lowered.in.lineLimit = 24;
+        lowered.run(1000);
+        check(lowered.cmds.size() == 1 && lowered.cmds.get(0)[2] == 24, "line limit 24 A under a setpoint of 30 A: straight to the limit");
 
         // 13:34–13:42: the need between two setpoints (car = set − 6 A, need ≈ 21.4 A): no 27 ↔ 28 every minute
         Sim flip = warm(200, 27, 4.28);
@@ -197,7 +247,7 @@ public class ConstantPowerTest {
         recover.u0 = 222;
         recover.run(5 * 60000);
         check(recover.in.set == 18, "voltage 198 → 222 V: comes down to 18 A (got " + recover.in.set + ")");
-        check(recover.minInterval(0) >= 60000, "never more than one command a minute");
+        check(recover.cmds.size() <= 2 && recover.minInterval(0) >= 10000, "in two steps at most, 10 s apart (" + recover.cmds.size() + ")");
 
         Sim low = warm(180, 18, 4.1);
         low.run(3 * 60000);
@@ -230,8 +280,8 @@ public class ConstantPowerTest {
         ConstantPowerTest.Run late = limitedRun(10, 40 * 60000L, 60 * 60000L);
         check(late.minutesToTarget > 0 && late.minutesToTarget <= 5 && !late.saidLimited && late.maxSet <= 30,
                 "car at 14 A answers only at +10 A over its start: target in " + late.minutesToTarget + " min, set at most " + late.maxSet + " A (was 13 min and 32 A)");
-        check(late.cutTo > 0 && late.cutTo < 26 && late.cutAfterMs >= ConstantPower.SETTLE_MS,
-                "the car lifts its limit and takes the whole setpoint: cut back to the need (" + late.cutTo + " A), not sooner than 30 s after the jump (" + late.cutAfterMs / 1000 + " s)");
+        check(late.cutTo > 0 && late.cutAfterMs <= 5000 && late.finalA < 4200 / 195.0 + 0.6 && late.deepCuts == 0,
+                "the car lifts its limit and takes the whole setpoint: the first step after " + late.cutAfterMs / 1000 + " s, down to " + late.finalA + " A, never over 2 A below the car");
         ConstantPowerTest.Run never = limitedRun(20, 40 * 60000L, 30 * 60000L);
         check(never.saidLimited && never.maxSet == 32, "a car that answers nothing up to 32 A: «сама берёт» at the line limit");
         Sim full = warm(200, 22, 4.4);
@@ -337,9 +387,10 @@ public class ConstantPowerTest {
             for (int k = 0; k < 6; k++) { if (g.nextInt(3) == 0) f.u0 = 175 + g.nextDouble() * 70; f.run(5 * 60000); }
             sent += f.cmds.size();
             for (long[] c : f.cmds) if (c[2] < 8 || c[2] > cap) bad++;
-            if (f.minInterval(0) < 60000) bad++;
+            if (f.minInterval(0) < 10000 || f.deepCuts > 0 && f.in.lineLimit >= 32) bad++;
+            for (int i = 1; i < f.cmds.size(); i++) if (f.cmds.get(i)[2] > f.cmds.get(i)[1] && f.cmds.get(i)[0] - f.cmds.get(i - 1)[0] < 60000) bad++;
         }
-        check(bad == 0 && sent > 100, "300 random runs: commands within [8 A, limit], a minute apart (bad " + bad + ", sent " + sent + ")");
+        check(bad == 0 && sent > 100, "300 random runs: commands within [8 A, limit], raises a minute apart, steps down 10 s apart (bad " + bad + ", sent " + sent + ")");
 
         System.out.println(failures == 0 ? "ConstantPowerTest: all " + checks + " checks passed"
                 : "ConstantPowerTest: " + failures + " of " + checks + " checks failed");
